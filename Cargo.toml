@@ -23,14 +23,14 @@ anyhow = "1.0.105"
 chrono = { version = "0.4.45", features = ["serde"] }
 clap = { version = "4.6.10", features = ["derive"] }
 encoding_rs = "0.8.44"
-fancy-regex = "0.20.2"
+fancy-regex = "0.21.0"
 fs2 = "0.4.3"
 hayro = "0.9.0"
 hayro-interpret = "0.9.0"
 hayro-syntax = "0.9.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
 indexmap = { version = "2.11", features = ["serde"] }
-lopdf = "0.47.0"
+lopdf = "0.48.0"
 proptest = "1.12.0"
 quick-xml = "0.42.0"
 regex = "1.13.2"
