@@ -34,6 +34,8 @@ fn local_response(
                     Err(error) => return Err(error),
                 }
             };
+            // Windows can inherit the listener's nonblocking mode before request bytes arrive.
+            stream.set_nonblocking(false)?;
             stream.set_read_timeout(Some(Duration::from_secs(1)))?;
             stream.set_write_timeout(Some(Duration::from_secs(1)))?;
             let mut request = [0; 1024];
