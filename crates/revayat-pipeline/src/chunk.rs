@@ -535,3 +535,40 @@ pub fn chunk_status(book: &BookDocument, dir: &Path) -> Result<ChunkStatus, Pipe
     }
     Ok(status)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reader_refuses_ambiguous_transport_and_invalid_utf8()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let work = tempfile::tempdir()?;
+        let sheet = create_sheet(
+            "chunk0001".into(),
+            "synthetic",
+            vec![WorksheetUnit {
+                id: "body".into(),
+                kind: PublishedKind::Paragraph,
+                text: "Prose\n@@ literal marker paragraph\n\\@@ authorial escape paragraph".into(),
+            }],
+        )?;
+        let document = work.path().join(sheet.reply_filename());
+        std::fs::write(&document, [0xff])?;
+        assert!(
+            read_reply(work.path(), &sheet)
+                .is_err_and(|error| error.to_string().contains("not UTF-8"))
+        );
+        std::fs::write(&document, sheet.to_markdown())?;
+        assert_eq!(read_reply(work.path(), &sheet)?, sheet);
+        let json = document.with_extension("json");
+        storage::write_json(&json, &sheet)?;
+        assert!(matches!(
+            read_reply(work.path(), &sheet),
+            Err(PipelineError::Duplicate(_))
+        ));
+        std::fs::remove_file(document)?;
+        assert_eq!(read_reply(work.path(), &sheet)?, sheet);
+        Ok(())
+    }
+}

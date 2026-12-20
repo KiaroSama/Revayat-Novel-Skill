@@ -12,6 +12,7 @@ mod pdf_pages;
 mod scan_clean;
 mod web;
 
+pub use assets::write_new as publish_input;
 pub use epub::read_epub;
 pub use error::IngestError;
 pub use ocr::{

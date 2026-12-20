@@ -209,7 +209,7 @@ fn fetch(
             .connect_timeout(timeout)
             .build()
             .map_err(http_error)?;
-        let mut response = client
+        let response = client
             .get(url.clone())
             .timeout(remaining(deadline)?)
             .header(
@@ -222,79 +222,96 @@ fn fetch(
             )
             .send()
             .map_err(http_error)?;
-        let status = response.status();
-        if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
-            let location = response
-                .headers()
-                .get(LOCATION)
-                .and_then(|h| h.to_str().ok())
-                .ok_or_else(|| invalid("HTTP redirect", "missing or invalid Location header"))?;
-            if location.contains('\\') || location.chars().any(char::is_control) {
-                return Err(IngestError::UnsafeUrl("invalid redirect location"));
-            }
-            let mut next = url
-                .join(location)
-                .map_err(|_| IngestError::UnsafeUrl("invalid redirect location"))?;
-            if url.scheme() == "https" && next.scheme() != "https" {
-                return Err(IngestError::UnsafeUrl(
-                    "HTTPS redirect downgrades transport",
-                ));
-            }
-            next.set_fragment(None);
-            url = next;
-            continue;
+        match interpret_response(&url, response, deadline, limit, image)? {
+            HttpResponse::Redirect(next) => url = next,
+            HttpResponse::Body(media, bytes) => return Ok((url, media, bytes)),
         }
-        if !status.is_success() {
-            return Err(IngestError::HttpStatus(status));
-        }
-        let media = response
-            .headers()
-            .get(CONTENT_TYPE)
-            .and_then(|h| h.to_str().ok())
-            .map(str::to_owned);
-        if let Some(kind) = media
-            .as_deref()
-            .and_then(|v| v.split(';').next())
-            .map(|v| v.trim().to_ascii_lowercase())
-            && if image {
-                !kind.starts_with("image/")
-            } else {
-                !matches!(kind.as_str(), "text/html" | "application/xhtml+xml")
-            }
-        {
-            return Err(invalid("HTTP response", "unexpected content type"));
-        }
-        if response.content_length().is_some_and(|n| n > limit) {
-            return Err(IngestError::Limit("HTTP response size"));
-        }
-        let mut bytes = Vec::new();
-        let mut buf = [0; 16 * 1024];
-        loop {
-            remaining(deadline)?;
-            let n = response.read(&mut buf).map_err(|error| {
-                if error.kind() == std::io::ErrorKind::TimedOut
-                    || error
-                        .get_ref()
-                        .and_then(|e| e.downcast_ref::<reqwest::Error>())
-                        .is_some_and(reqwest::Error::is_timeout)
-                {
-                    IngestError::Timeout("source retrieval")
-                } else {
-                    IngestError::Response(error)
-                }
-            })?;
-            remaining(deadline)?;
-            if n == 0 {
-                break;
-            }
-            if bytes.len() as u64 + n as u64 > limit {
-                return Err(IngestError::Limit("HTTP response size"));
-            }
-            bytes.extend_from_slice(&buf[..n]);
-        }
-        return Ok((url, media, bytes));
     }
     Err(IngestError::Limit("HTTP redirects"))
+}
+
+enum HttpResponse {
+    Redirect(Url),
+    Body(Option<String>, Vec<u8>),
+}
+
+fn interpret_response(
+    url: &Url,
+    mut response: reqwest::blocking::Response,
+    deadline: Instant,
+    limit: u64,
+    image: bool,
+) -> Result<HttpResponse, IngestError> {
+    let status = response.status();
+    if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
+        let location = response
+            .headers()
+            .get(LOCATION)
+            .and_then(|h| h.to_str().ok())
+            .ok_or_else(|| invalid("HTTP redirect", "missing or invalid Location header"))?;
+        if location.contains('\\') || location.chars().any(char::is_control) {
+            return Err(IngestError::UnsafeUrl("invalid redirect location"));
+        }
+        let mut next = url
+            .join(location)
+            .map_err(|_| IngestError::UnsafeUrl("invalid redirect location"))?;
+        if url.scheme() == "https" && next.scheme() != "https" {
+            return Err(IngestError::UnsafeUrl(
+                "HTTPS redirect downgrades transport",
+            ));
+        }
+        next.set_fragment(None);
+        return Ok(HttpResponse::Redirect(next));
+    }
+    if !status.is_success() {
+        return Err(IngestError::HttpStatus(status));
+    }
+    let media = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|h| h.to_str().ok())
+        .map(str::to_owned);
+    if let Some(kind) = media
+        .as_deref()
+        .and_then(|v| v.split(';').next())
+        .map(|v| v.trim().to_ascii_lowercase())
+        && if image {
+            !kind.starts_with("image/")
+        } else {
+            !matches!(kind.as_str(), "text/html" | "application/xhtml+xml")
+        }
+    {
+        return Err(invalid("HTTP response", "unexpected content type"));
+    }
+    if response.content_length().is_some_and(|n| n > limit) {
+        return Err(IngestError::Limit("HTTP response size"));
+    }
+    let mut bytes = Vec::new();
+    let mut buf = [0; 16 * 1024];
+    loop {
+        remaining(deadline)?;
+        let n = response.read(&mut buf).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::TimedOut
+                || error
+                    .get_ref()
+                    .and_then(|e| e.downcast_ref::<reqwest::Error>())
+                    .is_some_and(reqwest::Error::is_timeout)
+            {
+                IngestError::Timeout("source retrieval")
+            } else {
+                IngestError::Response(error)
+            }
+        })?;
+        remaining(deadline)?;
+        if n == 0 {
+            break;
+        }
+        if bytes.len() as u64 + n as u64 > limit {
+            return Err(IngestError::Limit("HTTP response size"));
+        }
+        bytes.extend_from_slice(&buf[..n]);
+    }
+    Ok(HttpResponse::Body(media, bytes))
 }
 
 fn decode(bytes: &[u8], meta: Option<&str>) -> Result<String, IngestError> {
@@ -685,6 +702,10 @@ pub fn import_html_files(
     book.validate()?;
     Ok(book)
 }
+
+#[cfg(test)]
+#[path = "../tests/internal/web_contracts.rs"]
+mod web_contracts;
 
 #[cfg(test)]
 mod tests {

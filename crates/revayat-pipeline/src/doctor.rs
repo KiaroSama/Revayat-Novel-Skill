@@ -135,3 +135,27 @@ pub fn run_doctor(repo_or_skill_root: Option<&Path>) -> DoctorReport {
         optional_tools,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standalone_skill_and_automatic_repository_resolution_report_distinct_assets()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let scratch = tempfile::tempdir()?;
+        std::fs::write(scratch.path().join("SKILL.md"), "standalone fixture")?;
+        let standalone = run_doctor(Some(scratch.path()));
+        assert_eq!(standalone.skill_root.as_deref(), Some(scratch.path()));
+        assert!(standalone.fonts.values().all(|present| !present));
+        assert!(standalone.manifests.values().all(|present| !present));
+        let automatic = run_doctor(None);
+        assert!(
+            automatic
+                .skill_root
+                .as_ref()
+                .is_some_and(|root| root.join("SKILL.md").is_file())
+        );
+        Ok(())
+    }
+}

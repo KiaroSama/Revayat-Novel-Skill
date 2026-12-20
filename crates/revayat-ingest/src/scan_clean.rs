@@ -211,6 +211,10 @@ pub fn preview(
 }
 
 #[cfg(test)]
+#[path = "../tests/internal/scan_contracts.rs"]
+mod scan_contracts;
+
+#[cfg(test)]
 mod device_tests {
     use super::*;
 

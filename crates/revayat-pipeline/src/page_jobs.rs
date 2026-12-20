@@ -168,3 +168,125 @@ fn restore_blocks(blocks: &mut [Block], original: &mut BTreeMap<String, Block>) 
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use revayat_core::{
+        Chapter, Footnote, SourceFormat, TableCell, TableRow, TextRun, sha256_bytes,
+    };
+
+    fn text(id: &str, contents: &str, note: Option<&str>) -> Block {
+        Block::Paragraph {
+            id: id.into(),
+            runs: vec![TextRun {
+                text: contents.into(),
+                footnote_ref: note.map(str::to_owned),
+                ..Default::default()
+            }],
+            style: None,
+            align: None,
+            rtl: false,
+        }
+    }
+
+    #[test]
+    fn restores_nested_source_and_removes_only_notes_owned_by_the_retried_page()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut source = BookDocument::new(
+            SourceFormat::Text,
+            sha256_bytes(b"synthetic"),
+            "Original title",
+            "en",
+        );
+        let table = |cell: Block| Block::Table {
+            id: "table".into(),
+            rows: vec![TableRow {
+                cells: vec![TableCell {
+                    blocks: vec![cell],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        };
+        source.chapters.push(Chapter {
+            id: "chapter".into(),
+            index: 1,
+            title: "Source chapter".into(),
+            blocks: vec![
+                table(text("cell", "Read this source cell.", Some("fn0001"))),
+                text("later", "Different page.", None),
+            ],
+            ..Default::default()
+        });
+        source.footnotes.push(Footnote {
+            id: "fn0001".into(),
+            number: 1,
+            origin_chapter: Some("chapter".into()),
+            anchor_block: Some("cell".into()),
+            blocks: vec![text("old-note", "Source note.", None)],
+            ..Default::default()
+        });
+        let mut target = source.clone();
+        target.title = "نامه".into();
+        target.chapters[0].title = "فصل".into();
+        target.chapters[0].blocks[0] = table(text("cell", "یادداشت تازه", Some("fn0002")));
+        target.chapters[0].blocks[1] = text("later", "ترجمهٔ صفحهٔ بعد", Some("fn0003"));
+        target.footnotes[0].blocks[0] = text("old-note", "پانویس منبع", None);
+        for (number, anchor) in [(2, "cell"), (3, "later")] {
+            target.footnotes.push(Footnote {
+                id: format!("fn{number:04}"),
+                number,
+                origin_chapter: Some("chapter".into()),
+                anchor_block: Some(anchor.into()),
+                origin: FootnoteOrigin::Translator,
+                blocks: vec![text(&format!("note-{number}"), "پانویس مترجم", None)],
+                ..Default::default()
+            });
+        }
+        let later = target.chapters[0].blocks[1].clone();
+        restore_source(
+            &mut target,
+            &source,
+            &[
+                "title".into(),
+                "chapter".into(),
+                "cell#1".into(),
+                "old-note".into(),
+            ],
+        )?;
+        assert_eq!(
+            target.chapters[0].blocks,
+            [source.chapters[0].blocks[0].clone(), later]
+        );
+        assert_eq!(target.title, source.title);
+        assert_eq!(target.chapters[0].title, source.chapters[0].title);
+        assert_eq!(target.footnotes[0], source.footnotes[0]);
+        assert_eq!(target.footnotes[1].id, "fn0003");
+        assert_eq!(target.footnotes.len(), 2);
+        target.validate()?;
+        Ok(())
+    }
+
+    #[test]
+    fn snapshot_is_idempotent_and_refuses_replacement() -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let mut source = BookDocument::new(
+            SourceFormat::Text,
+            sha256_bytes(b"synthetic source"),
+            "A title",
+            "en",
+        );
+        save_snapshot(root.path(), &source)?;
+        let path = snapshot(root.path());
+        let original = std::fs::read(&path)?;
+        save_snapshot(root.path(), &source)?;
+        source.title.push('!');
+        assert!(matches!(
+            save_snapshot(root.path(), &source),
+            Err(PipelineError::Stale(_))
+        ));
+        assert_eq!(std::fs::read(path)?, original);
+        Ok(())
+    }
+}

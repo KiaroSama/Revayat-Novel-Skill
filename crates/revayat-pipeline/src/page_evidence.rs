@@ -186,4 +186,79 @@ mod tests {
         assert_ne!(expected, digest(&source, &targets)?);
         Ok(())
     }
+
+    #[test]
+    fn current_report_cannot_redirect_to_other_rasters_or_hide_findings()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::tempdir()?;
+        let work = tmp.path();
+        let source_dir = work.join("pages/source");
+        fs::create_dir_all(&source_dir)?;
+        let source_pdf = source_dir.join("page-0001.pdf");
+        fs::write(&source_pdf, b"bound source bytes")?;
+        let mut source = PdfSourcePage {
+            page_number: 1,
+            relative_pdf: "source/page-0001.pdf".into(),
+            sha256: sha256_file(&source_pdf)?,
+            geometry: revayat_core::PageGeometry::default(),
+            scanned: false,
+        };
+        let dir = evidence_dir(work, 1);
+        fs::create_dir_all(&dir)?;
+        let dir = dir.canonicalize()?;
+        let source_png = dir.join("source.png");
+        let target_pngs = vec![target_path(&dir, 0), target_path(&dir, 1)];
+        for image in std::iter::once(&source_png).chain(&target_pngs) {
+            image::RgbImage::from_pixel(3, 3, image::Rgb([10, 20, 30])).save(image)?;
+        }
+        let mut report = PageRenderEvidence {
+            source_pdf_sha256: source.sha256.clone(),
+            preview_sha256: sha256_bytes(b"bound preview bytes"),
+            visual_sha256: digest(&source_png, &target_pngs)?,
+            source_png,
+            target_pngs,
+            findings: vec![],
+        };
+        let report_path = dir.join("report.json");
+        storage::write_json(&report_path, &report)?;
+        let verify = |source: &PdfSourcePage| {
+            require_current(
+                work,
+                source,
+                &report.preview_sha256,
+                Some(&report.visual_sha256),
+            )
+        };
+        verify(&source)?;
+        source.relative_pdf = "source/alternate.pdf".into();
+        assert!(
+            verify(&source).is_err_and(|error| error.to_string().contains("invalid source path"))
+        );
+        source.relative_pdf = "source/page-0001.pdf".into();
+        report.findings.push("unexpected-blank-page".into());
+        storage::write_json(&report_path, &report)?;
+        assert!(matches!(
+            require_current(
+                work,
+                &source,
+                &report.preview_sha256,
+                Some(&report.visual_sha256)
+            ),
+            Err(PipelineError::Stale(_))
+        ));
+        report.findings.clear();
+        report.target_pngs.swap(0, 1);
+        report.visual_sha256 = digest(&report.source_png, &report.target_pngs)?;
+        storage::write_json(&report_path, &report)?;
+        assert!(matches!(
+            require_current(
+                work,
+                &source,
+                &report.preview_sha256,
+                Some(&report.visual_sha256)
+            ),
+            Err(PipelineError::Stale(_))
+        ));
+        Ok(())
+    }
 }

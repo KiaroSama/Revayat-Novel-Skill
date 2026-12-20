@@ -459,6 +459,80 @@ mod tests {
     use super::*;
 
     #[test]
+    fn compare_refuses_to_overwrite_input_and_reports_corrupt_raster()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let work = tempfile::tempdir()?;
+        let blank = work.path().join("blank.png");
+        let ink = work.path().join("ink.png");
+        RgbImage::from_pixel(20, 20, Rgb([255; 3])).save(&blank)?;
+        RgbImage::from_pixel(20, 20, Rgb([25; 3])).save(&ink)?;
+        let overlap = work.path().join(".").join("blank.png");
+        let before = fs::read(&blank)?;
+        assert!(
+            render_qa(&blank, &ink, Some(&overlap))
+                .is_err_and(|error| error.to_string().contains("overwrite"))
+        );
+        assert_eq!(fs::read(&blank)?, before);
+        assert!(
+            render_qa(&blank, &ink, None)?
+                .findings
+                .contains(&"unexpected-content-on-blank-page")
+        );
+        fs::write(&ink, b"malformed image")?;
+        assert!(matches!(
+            render_qa(&blank, &ink, None),
+            Err(PipelineError::Image { .. })
+        ));
+        fs::remove_file(&ink)?;
+        assert!(matches!(
+            render_qa(&blank, &ink, None),
+            Err(PipelineError::Io { .. })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn external_renderer_handles_nonzero_status_and_enforces_deadline() {
+        let shell = Path::new("/bin/sh");
+        let bogus = Path::new("/revayat-test-absent-renderer");
+        assert!(matches!(
+            run_bounded(Command::new(bogus), bogus, Duration::from_secs(1)),
+            Err(PipelineError::Io {
+                operation: "launch renderer",
+                ..
+            })
+        ));
+        let mut nonzero = Command::new(shell);
+        nonzero.args(["-c", "exit 7"]);
+        assert!(
+            run_bounded(nonzero, shell, Duration::from_secs(2))
+                .is_err_and(|error| error.to_string().contains("exited with"))
+        );
+
+        let mut hanging = Command::new(shell);
+        hanging.args(["-c", "exec sleep 30"]);
+        let started = Instant::now();
+        assert!(matches!(
+            run_bounded(hanging, shell, Duration::from_millis(75)),
+            Err(PipelineError::RendererTimeout(_))
+        ));
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn wordrender_rejects_zero_timeout_before_discovery() {
+        assert!(
+            wordrender(
+                Path::new("missing.docx"),
+                Path::new("unused"),
+                Duration::ZERO
+            )
+            .is_err_and(|error| error.to_string().contains("timeout must be positive"))
+        );
+    }
+
+    #[test]
     fn encodes_private_profile_path() -> Result<(), PipelineError> {
         let path = if cfg!(windows) {
             Path::new(r"C:\a space\کتاب")

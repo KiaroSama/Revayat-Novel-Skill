@@ -23,6 +23,10 @@ use crate::{
 const MAX_ENTRIES: usize = 20_000;
 const MAX_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
+#[cfg(test)]
+#[path = "../tests/internal/epub_contracts.rs"]
+mod epub_contracts;
+
 fn archive_name(name: &str) -> Result<(), IngestError> {
     if name.is_empty()
         || name.trim_end_matches('/').split('/').any(|part| {

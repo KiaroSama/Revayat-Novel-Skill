@@ -426,3 +426,6 @@ fn page_cli_refuses_stale_preview_and_missing_pdf_source() -> TestResult {
     );
     Ok(())
 }
+
+#[path = "workflow_cli/commands.rs"]
+mod commands;

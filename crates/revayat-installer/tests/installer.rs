@@ -403,3 +403,6 @@ fn installer_does_not_mutate_when_os_lock_is_held() -> Result<(), Box<dyn Error>
     assert!(install(f.options(Agent::Claude, Scope::Project, false))?.committed);
     Ok(())
 }
+
+#[path = "installer/recovery.rs"]
+mod recovery;

@@ -30,6 +30,10 @@ use crate::{
 pub(crate) const MAX_PDF_BYTES: u64 = 512 * 1024 * 1024;
 pub(crate) const MAX_PAGES: usize = 20_000;
 
+#[cfg(test)]
+#[path = "../tests/internal/pdf_contracts.rs"]
+mod pdf_contracts;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PdfPageSummary {
     pub page_number: u32,

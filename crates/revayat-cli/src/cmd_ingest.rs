@@ -3,8 +3,8 @@ use std::{fs, path::PathBuf};
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 use revayat_core::{
-    BOOK_FILENAME, BOOK_SCHEMA_VERSION, Block, BookDocument, Chapter, PageGeometry, SourceFormat,
-    TextRun, save_book, sha256_bytes,
+    BOOK_FILENAME, BOOK_SCHEMA_VERSION, Block, BookDocument, BookLock, Chapter, PageGeometry,
+    SourceFormat, TextRun, sha256_bytes,
 };
 use revayat_ingest::{
     clean, import_html_files, import_mineru_with_assets, import_url, inspect_pdf, preview,
@@ -113,6 +113,13 @@ struct ExtractSummary {
     assets: usize,
 }
 
+fn publish_book(path: &std::path::Path, book: &BookDocument) -> Result<()> {
+    let _lock = BookLock::acquire(path)?;
+    revayat_ingest::publish_input(path, book.to_json()?.as_bytes())
+        .context("could not publish book safely; use a new work directory")?;
+    Ok(())
+}
+
 pub fn run_extract(args: ExtractArgs) -> Result<u8> {
     if let Some(lang) = &args.source_lang {
         let mut parts = lang.split('-');
@@ -191,7 +198,7 @@ pub fn run_extract(args: ExtractArgs) -> Result<u8> {
         book.language = language;
     }
     let book_path = args.out.join(BOOK_FILENAME);
-    save_book(&book_path, &book)?;
+    publish_book(&book_path, &book)?;
     let summary = ExtractSummary {
         source_format: book.source_format,
         book_path,
@@ -222,7 +229,7 @@ pub fn run_web_import(args: WebImportArgs) -> Result<u8> {
         .with_context(|| format!("create assets dir {}", assets_dir.display()))?;
     let book = import_url(&args.url, &assets_dir, args.timeout)?;
     let book_path = args.out.join(BOOK_FILENAME);
-    save_book(&book_path, &book)?;
+    publish_book(&book_path, &book)?;
 
     if args.json {
         let payload = serde_json::json!({
@@ -299,7 +306,7 @@ pub fn run_ocr_sidecar(args: OcrSidecarArgs) -> Result<u8> {
             .with_context(|| format!("create assets dir {}", assets_dir.display()))?;
         let book = import_mineru_with_assets(mineru_path, &assets_dir)?;
         let book_path = args.out.join(BOOK_FILENAME);
-        save_book(&book_path, &book)?;
+        publish_book(&book_path, &book)?;
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
@@ -353,7 +360,7 @@ pub fn run_ocr_sidecar(args: OcrSidecarArgs) -> Result<u8> {
         "raster_dpi": is_pdf.then_some(args.dpi),
         "pages": pages,
     }))?;
-    fs::write(&sidecar_path, encoded.as_bytes())
+    revayat_ingest::publish_input(&sidecar_path, encoded.as_bytes())
         .with_context(|| format!("write {}", sidecar_path.display()))?;
 
     if args.json {

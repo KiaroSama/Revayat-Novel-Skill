@@ -14,8 +14,8 @@ Images are emitted at their actual DOM position and stored by full content hash;
 equal basenames do not imply equal pictures. Bare text, nested lists and pre/code
 content are retained; source normalization never rewrites a literal span.
 
-`extract --source-lang` defaults to OPF language metadata for EPUB, and retains
-the prior `en` fallback for the other native formats. An explicit language wins.
+`extract --source-lang` defaults to OPF language metadata for EPUB, and uses
+`und` for an EPUB without language metadata. An explicit language wins.
 Metadata is evidence, not proof that an intermediary edition is the original:
 confirm the actual edition using source-languages.md and book-preflight.md.
 

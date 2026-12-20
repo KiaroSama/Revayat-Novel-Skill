@@ -79,6 +79,9 @@ jobs:
           [[ $RUNNER_OS == Linux && $RUNNER_ARCH == X64 ]]
           tools=$(mktemp -d "$RUNNER_TEMP/coverage.XXXXXXXX")
           trap 'rm -rf -- "$tools"' EXIT
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libreoffice-writer tesseract-ocr tesseract-ocr-eng tesseract-ocr-fas
+          export REVAYAT_EQUIPPED=1 REVAYAT_REQUIRE_RENDERER=1
           rustup component add llvm-tools-preview
           curl --fail --silent --show-error --location --retry 3 --proto '=https' \
               https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.4/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz \
@@ -87,7 +90,8 @@ jobs:
               "$tools/coverage.tar.gz" | sha256sum -c -
           tar -xzf "$tools/coverage.tar.gz" -C "$tools"
           export PATH="$tools:$PATH"
-          cargo llvm-cov --workspace --locked --no-fail-fast --json --summary-only --output-path "$tools/report.json"
+          cargo llvm-cov --workspace --locked --no-fail-fast --json --output-path "$tools/report.json"
+          jq -r '.data[0].functions[] | select(.count == 0) | [.filenames[0], .regions[0][0]] | @tsv' "$tools/report.json" | sort -u
           jq -er '.data[0].totals | {functions, lines, regions}' "$tools/report.json"
           jq -r '.data[0].files[] | [.filename, .summary.functions.covered, .summary.functions.count] | @tsv' "$tools/report.json"
           read -r covered total < <(jq -er '.data[0].totals.functions | [.covered, .count] | @tsv' "$tools/report.json")

@@ -594,3 +594,6 @@ fn namespaced_helpers_resolve_real_parts() -> Result<(), Box<dyn std::error::Err
     assert!(drawing_extents(doc.root_element())?.is_empty());
     Ok(())
 }
+
+#[path = "roundtrip/damaged.rs"]
+mod damaged;
