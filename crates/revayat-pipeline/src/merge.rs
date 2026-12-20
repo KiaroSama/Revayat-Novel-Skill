@@ -40,7 +40,10 @@ struct ChunkReceipt {
 }
 
 pub(crate) fn validate_reply(sheet: &Worksheet, reply: &Worksheet) -> Result<(), PipelineError> {
-    if sheet.id != reply.id || sheet.request != reply.request {
+    if sheet.id != reply.id
+        || sheet.request != reply.request
+        || (reply.context.is_some() && reply.context != sheet.context)
+    {
         return Err(PipelineError::Stale(reply.reply_filename().into()));
     }
     let mut seen = BTreeSet::new();
@@ -78,7 +81,11 @@ pub(crate) fn validate_reply(sheet: &Worksheet, reply: &Worksheet) -> Result<(),
                 || !anchored.insert(note.clone())
                 || matches!(
                     target.kind,
-                    PublishedKind::Title | PublishedKind::ChapterTitle | PublishedKind::Footnote
+                    PublishedKind::Title
+                        | PublishedKind::ChapterTitle
+                        | PublishedKind::Header
+                        | PublishedKind::Footer
+                        | PublishedKind::Footnote
                 )
             {
                 return Err(PipelineError::Worksheet(format!(

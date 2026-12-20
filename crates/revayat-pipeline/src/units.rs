@@ -91,6 +91,17 @@ pub(crate) fn source_units(book: &BookDocument) -> Result<Vec<SourceUnit>, Pipel
         text: revayat_core::escape_markup(&book.title),
         translator_note: false,
     }];
+    for section in &book.sections {
+        for (id, kind, text) in section.running_text() {
+            units.push(SourceUnit {
+                id,
+                kind,
+                chapter: None,
+                text: revayat_core::escape_markup(text),
+                translator_note: false,
+            });
+        }
+    }
     for chapter in &book.chapters {
         units.push(SourceUnit {
             id: chapter.id.clone(),
@@ -171,6 +182,19 @@ pub(crate) fn replace_text(
 ) -> Result<(), PipelineError> {
     if let Some(title) = texts.get("title") {
         book.title = title_text("title", title)?;
+    }
+    for section in &mut book.sections {
+        for (lane, field) in [
+            ("header", &mut section.furniture.header),
+            ("footer", &mut section.furniture.footer),
+        ] {
+            let id = format!("section-{}:{lane}", section.index);
+            if let Some(text) = texts.get(&id)
+                && field.is_some()
+            {
+                *field = Some(title_text(&id, text)?);
+            }
+        }
     }
     for chapter in &mut book.chapters {
         if let Some(title) = texts.get(&chapter.id) {

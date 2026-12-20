@@ -49,12 +49,17 @@ fn hash_reader(reader: &mut impl Read) -> io::Result<String> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PageProvenance {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geometry: Option<crate::PageGeometry>,
     pub page_number: u32,
     pub source_sha256: String,
 }
 
 impl PageProvenance {
     pub fn validate(&self) -> Result<(), CoreError> {
+        if let Some(page) = self.geometry {
+            page.validate()?;
+        }
         if self.page_number == 0 || !is_sha256(&self.source_sha256) {
             return Err(CoreError::InvalidBook(
                 "page provenance requires a one-based page number and SHA-256".into(),
@@ -95,6 +100,8 @@ impl ChapterProvenance {
 pub enum PublishedKind {
     Title,
     ChapterTitle,
+    Header,
+    Footer,
     Paragraph,
     Heading,
     Caption,
@@ -130,6 +137,11 @@ pub fn published_units(book: &BookDocument) -> Vec<PublishedUnit> {
         None,
         None,
     );
+    for section in &book.sections {
+        for (id, kind, text) in section.running_text() {
+            add(&id, kind, text.to_owned(), None, None);
+        }
+    }
     for chapter in &book.chapters {
         let owner = Some(chapter.id.as_str());
         add(

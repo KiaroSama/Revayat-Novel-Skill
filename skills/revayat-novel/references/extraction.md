@@ -28,6 +28,21 @@ revayat-novel ocr-sidecar "source/book.pdf" --out "translation work"
 
 Install required language data through the operating system's Tesseract installation. If the tool or language data is missing, record the omitted coverage. Review page identities, geometry, and recognized words against the original. Pay particular attention to names, numbers, page edges, columns, and mixed-script passages. Keep the sidecar and its source identity; incompatible or partial OCR evidence does not authorize a full book. Keep usable native text and do not infer bold or italics from OCR font styles. If the sidecar or scan processing produced a replacement page, verify that its identity and placement match the source before reuse.
 
+The version 2 sidecar keeps the raw OCR words and confidence scores in `pages`.
+The `layout` field identifies the exact raster used on each page by SHA-256,
+pixel dimensions and `raster_basis`. A single upright image that fills the PDF
+page can be recognized at its native resolution. Other PDF pages use a rendered
+page at `raster_dpi`. For PDF input, open the raster at `review_image`, relative
+to the work directory, beside the original page when reviewing.
+
+The ordered layout suggestions include OCR lines and possible illustrations
+detected in the remaining ink. Each line points to its OCR words by index and
+records the lowest available confidence, or `null` when a word has no score.
+Layout boxes use `[x, y, width, height]` in raster pixels from the top left.
+Raw word boxes use `[left, top, right, bottom]`. The suggestions are sorted by
+visual position. Check the actual reading order and coverage, especially for
+columns, pale artwork, overlapping text and images, or fragmented candidates.
+
 ## Image fidelity
 
 Retain the original assets byte for byte, with encoded format, SHA-256, pixel dimensions, and authored placement where available. A resized drawing may still refer to original image bytes. If the illustration is part of an entire scan rather than a separate image object, any crop is a derivative. Keep the source page intact and record the crop coordinates and source identity. Never label a crop, deskewed image, or cleaned scan as the original.
@@ -79,9 +94,30 @@ Prepare a JSON review containing `source_sha256`, `ocr_sidecar_sha256` and an or
 `pages` array with the physical `page_number` and a `content` object for each detected scan.
 Use `{"role":"plate"}` for a verified image or
 `{"role":"prose_only","paragraphs":["Reviewed text"]}` for a verified transcript.
-Never discard illustrations by labeling a mixed page as prose. Stop for manual
-segmentation if neither role accounts for the full page. For a single native raster use
-`{"role":"mixed","items":[{"paragraph":"Reviewed text"},{"figure":[10,20,200,100]}]}`.
-List regions in reading order. Figure coordinates are x, y, width and height in
-original raster pixels from the top left, independent of OCR resolution. Start a new work directory
-and supply both `--ocr-sidecar FILE` and `--ocr-review FILE` to extract.
+If a prose-only page has illustration candidates, check each candidate against
+the original and set `"rejected_illustration_candidates":true` only after
+confirming that the suggestions contain no authored images. For a mixed page,
+write corrected paragraphs and checked figures in source reading order. For
+example, a mixed page with a caption can use this `content` object.
+
+```json
+{
+  "role": "mixed",
+  "items": [
+    {"paragraph": "Reviewed text above the illustration."},
+    {"figure": {"bbox_px": [10, 20, 200, 100], "caption": "Reviewed caption."}},
+    {"paragraph": "Reviewed text below the illustration."}
+  ]
+}
+```
+
+Each figure uses original raster pixel coordinates. The crop retains those
+pixels and the corresponding placement size. Use the shorter
+`{"figure":[10,20,200,100]}` form for a figure without a caption. With a
+version 2 `native_pdf_image` raster, the sidecar already identifies the native
+image. If OCR used a rendered page, supply `native_raster_sha256` in the mixed
+`content` object and measure the crop from the original embedded image. Mixed
+adoption requires a single upright native raster that fills the source page.
+If the content cannot be verified or represented, retain the source page and
+resolve the segmentation before approving delivery. Start a new work directory
+and supply both `--ocr-sidecar FILE` and `--ocr-review FILE` to `extract`.

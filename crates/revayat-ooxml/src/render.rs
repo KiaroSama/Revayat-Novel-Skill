@@ -1,8 +1,6 @@
 use std::{collections::BTreeMap, fmt::Write as _};
 
-use revayat_core::{
-    Block, NotePlacement, Orientation, PageGeometry, TableRow, TextRun, isolate_persian_line,
-};
+use revayat_core::{Block, NotePlacement, TableRow, TextRun, isolate_persian_line};
 
 use crate::{
     OoxmlError,
@@ -163,7 +161,7 @@ impl<'a> Renderer<'a> {
         Ok(())
     }
 
-    fn bookmarked(&mut self, id: &str, text: &str) -> String {
+    pub(crate) fn bookmarked(&mut self, id: &str, text: &str) -> String {
         self.bookmark_id += 1;
         let index = self.bookmark_id;
         let name = bookmark(id);
@@ -446,23 +444,6 @@ fn styled_paragraph(payload: &str, style: Option<&str>, properties: &str) -> Str
     });
     format!(
         r#"<w:p><w:pPr>{style}{properties}<w:bidi/><w:jc w:val="start"/></w:pPr>{payload}</w:p>"#
-    )
-}
-
-pub(crate) fn geometry(g: &PageGeometry, headers: &str) -> String {
-    let orientation = if g.orientation == Orientation::Landscape {
-        r#" w:orient="landscape""#
-    } else {
-        ""
-    };
-    format!(
-        r#"<w:sectPr>{headers}<w:pgSz w:w="{}" w:h="{}"{orientation}/><w:pgMar w:top="{}" w:right="{}" w:bottom="{}" w:left="{}" w:header="720" w:footer="720" w:gutter="0"/><w:bidi/></w:sectPr>"#,
-        g.width_twips,
-        g.height_twips,
-        g.margin_top_twips,
-        g.margin_inner_twips,
-        g.margin_bottom_twips,
-        g.margin_outer_twips
     )
 }
 

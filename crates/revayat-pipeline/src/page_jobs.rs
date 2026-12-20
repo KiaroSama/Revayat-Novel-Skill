@@ -3,11 +3,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use revayat_core::{Block, BookDocument, FootnoteOrigin, base_of, load_book};
+use revayat_core::{
+    Block, BookDocument, FootnoteOrigin, RunState, base_of, load_book, published_digest,
+    sha256_bytes,
+};
 
 use crate::{
     PipelineError,
     chunk::{self, ChunkBudget, Worksheet},
+    pages::{PageJob, PagePlan, page_books},
+    prompt::PromptSource,
     storage,
     units::{source_units, walk},
 };
@@ -18,22 +23,61 @@ pub(crate) struct PageWorksheets {
     pub unit_ids: Vec<String>,
 }
 
+pub(crate) fn scanned_review(
+    work: &Path,
+    page: u32,
+    subset: &BookDocument,
+) -> Result<String, PipelineError> {
+    let id = format!("p{page:04}-ocr-");
+    let adopted_transcript = subset
+        .chapters
+        .iter()
+        .flat_map(|chapter| &chapter.blocks)
+        .any(|block| block.id().starts_with(&id));
+    Ok(revayat_ingest::verify_reviewed_ocr_page(
+        work,
+        &subset.source_sha256,
+        page,
+        adopted_transcript,
+    )?)
+}
+
+pub(crate) fn require_scanned_review(
+    work: &Path,
+    job: &PageJob,
+    subset: &BookDocument,
+) -> Result<(), PipelineError> {
+    if job.source_pdf.as_ref().is_some_and(|source| source.scanned) {
+        let current = scanned_review(work, job.page, subset)?;
+        if job.ocr_review_sha256.as_deref() != Some(current.as_str()) {
+            return Err(PipelineError::Workflow(format!(
+                "scan review is not current for page {}",
+                job.page
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn sheets(
     subset: &BookDocument,
     page: u32,
     binding: &str,
     budget: ChunkBudget,
+    prompt: &PromptSource,
 ) -> Result<PageWorksheets, PipelineError> {
     let mut groups = Vec::new();
     let mut active = Vec::new();
     for unit in source_units(subset)?.iter().filter(|unit| unit.eligible()) {
-        for part in chunk::parts(unit, budget)? {
+        for part in chunk::parts(unit, budget, prompt)? {
             active.push(part);
-            if !chunk::budget_fits(budget, &active) {
+            if !chunk::budget_fits(budget, &active, prompt.frame(&active)?.as_deref()) {
                 let last = active
                     .pop()
                     .ok_or_else(|| PipelineError::Budget(unit.id.clone()))?;
-                if active.is_empty() {
+                if active.is_empty()
+                    || !chunk::budget_fits(budget, &active, prompt.frame(&active)?.as_deref())
+                {
                     return Err(PipelineError::Budget(unit.id.clone()));
                 }
                 groups.push(std::mem::take(&mut active));
@@ -50,12 +94,13 @@ pub(crate) fn sheets(
         .map(|unit| unit.id.clone())
         .collect();
     let mut sheets = groups.into_iter().enumerate().map(|(index, units)| {
-        if !chunk::budget_fits(budget, &units) {
+        let context = prompt.frame(&units)?;
+        if !chunk::budget_fits(budget, &units, context.as_deref()) {
             return Err(PipelineError::Budget(format!(
                 "page {page} exceeds the worksheet limits"
             )));
         }
-        chunk::create_sheet(sheet_id(page, index), binding, units)
+        chunk::create_sheet(sheet_id(page, index), binding, units, context)
     });
     let first = sheets
         .next()
@@ -66,6 +111,131 @@ pub(crate) fn sheets(
         additional: sheets.collect::<Result<_, _>>()?,
         unit_ids,
     })
+}
+
+pub(crate) fn validate_worksheets(
+    work: &Path,
+    book: &BookDocument,
+    plan: &PagePlan,
+) -> Result<(), PipelineError> {
+    let manifest = work.join("pages").join(chunk::MANIFEST_FILENAME);
+    let source = if let Some(revision) = &plan.prompt_source_revision {
+        let snapshot = snapshot(work);
+        let source = load_book(&snapshot)?;
+        if plan.prompt.is_none() || published_digest(&source)? != *revision {
+            return Err(PipelineError::Stale(snapshot));
+        }
+        Some(source)
+    } else if plan.prompt.is_some() {
+        return Err(PipelineError::Stale(manifest));
+    } else {
+        None
+    };
+    let prompt = PromptSource::reopen(source.as_ref().unwrap_or(book), plan.prompt.as_ref())?;
+    let original_pages = source.as_ref().map(page_books).transpose()?;
+    for job in &plan.jobs {
+        let binding = format!(
+            "{}:{}:{}",
+            job.source, plan.budget.max_chars, plan.budget.max_tokens
+        );
+        if (book.source_format == revayat_core::SourceFormat::Pdf)
+            != job
+                .source_pdf
+                .as_ref()
+                .is_some_and(|source| source.page_number == job.page)
+            || job.unit_ids.iter().ne(job
+                .sheets()
+                .flat_map(|sheet| sheet.units.iter().map(|unit| &unit.id)))
+        {
+            return Err(PipelineError::Stale(manifest));
+        }
+        if let Some(original_pages) = &original_pages {
+            let original = original_pages
+                .get(&job.page)
+                .ok_or_else(|| PipelineError::Stale(manifest.clone()))?;
+            if sha256_bytes(original.to_json()?.as_bytes()) != job.source {
+                return Err(PipelineError::Stale(manifest));
+            }
+            let expected = sheets(original, job.page, &binding, plan.budget, &prompt)?;
+            if expected.first != job.sheet
+                || expected.additional != job.additional_sheets
+                || expected.unit_ids != job.unit_ids
+            {
+                return Err(PipelineError::Stale(manifest));
+            }
+            for sheet in job.sheets() {
+                chunk::check_prompt_wire(&work.join("pages"), sheet)?;
+            }
+            continue;
+        }
+        for (index, sheet) in job.sheets().enumerate() {
+            let context = prompt.frame(&sheet.units)?;
+            if !chunk::budget_fits(plan.budget, &sheet.units, context.as_deref())
+                || *sheet
+                    != chunk::create_sheet(
+                        sheet_id(job.page, index),
+                        &binding,
+                        sheet.units.clone(),
+                        context,
+                    )?
+            {
+                return Err(PipelineError::Stale(manifest));
+            }
+        }
+    }
+    if let Some(source) = &source {
+        validate_live_neighbors(work, source, book, plan, &prompt)?;
+    }
+    Ok(())
+}
+
+fn validate_live_neighbors(
+    work: &Path,
+    source: &BookDocument,
+    book: &BookDocument,
+    plan: &PagePlan,
+    prompt: &PromptSource,
+) -> Result<(), PipelineError> {
+    let neighbor_ids: BTreeSet<_> = plan
+        .jobs
+        .iter()
+        .flat_map(|job| job.sheets())
+        .flat_map(|sheet| prompt.neighbor_ids(&sheet.units))
+        .collect();
+    if neighbor_ids.is_empty() {
+        return Ok(());
+    }
+    let state = RunState::load(work)?;
+    let original = source_units(source)?
+        .into_iter()
+        .map(|unit| (unit.id.clone(), unit))
+        .collect::<BTreeMap<_, _>>();
+    let live = source_units(book)?
+        .into_iter()
+        .map(|unit| (unit.id.clone(), unit))
+        .collect::<BTreeMap<_, _>>();
+    for job in &plan.jobs {
+        if state
+            .pages
+            .get(&job.page)
+            .is_some_and(|page| page.translation.is_some())
+        {
+            continue;
+        }
+        for part in &job.unit_ids {
+            let owner = if original.contains_key(part) {
+                part.as_str()
+            } else {
+                base_of(part)
+            };
+            if neighbor_ids.contains(owner) && original.get(owner) != live.get(owner) {
+                return Err(PipelineError::Workflow(
+                    "worksheet neighbor source changed".into(),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn sheet_id(page: u32, index: usize) -> String {
@@ -124,6 +294,22 @@ pub(crate) fn restore_source(
     }
     for note in &source.footnotes {
         walk(&note.blocks, &mut remember);
+    }
+    for section in &mut book.sections {
+        if let Some(before) = source.sections.iter().find(|s| s.index == section.index) {
+            if ids.contains(format!("section-{}:header", section.index).as_str()) {
+                section
+                    .furniture
+                    .header
+                    .clone_from(&before.furniture.header);
+            }
+            if ids.contains(format!("section-{}:footer", section.index).as_str()) {
+                section
+                    .furniture
+                    .footer
+                    .clone_from(&before.furniture.footer);
+            }
+        }
     }
     if ids.contains("title") {
         book.title.clone_from(&source.title);

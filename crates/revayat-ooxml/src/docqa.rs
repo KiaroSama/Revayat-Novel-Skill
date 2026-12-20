@@ -3,7 +3,7 @@ use crate::{
     fonts::{PERSIAN_FONT, validate_fonts},
     media::resolve_drawing,
     opc::{self, Package, R, Relationship, W, child, related, required, text_of},
-    reader::{body, measure, on, page_geometry},
+    reader::{body, measure, on},
     render::bookmark,
     table::row_offsets,
 };
@@ -191,7 +191,7 @@ pub fn check_docx(path: &Path, book: Option<&BookDocument>) -> Result<Report, Oo
                 "published title differs from Book IR",
             );
         }
-        if book.page_geometry != page_geometry(body)? {
+        if !crate::sections::verify(&mut package, &rels, body, book)? {
             problem(
                 &mut report,
                 "page-geometry",
@@ -462,6 +462,17 @@ fn compare_text_blocks<'a>(
                         && child(node, W, "bookmarkStart").is_none()
                 })
                 .map(text_of);
+            if paragraph_style(p) == Some("RevayatSectionPage")
+                && crate::sections::section_node(p).is_some()
+                && text_of(p).is_empty()
+            {
+                return Some(PublishedParagraph {
+                    anchor: name.to_owned(),
+                    text: "\n".into(),
+                    style: None,
+                    caption: None,
+                });
+            }
             Some(PublishedParagraph {
                 anchor: name.to_owned(),
                 text: text_of(p),

@@ -1,4 +1,4 @@
-use std::{fs, path::PathBuf};
+use std::{collections::BTreeSet, fs, path::PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
@@ -7,8 +7,8 @@ use revayat_core::{
     SourceFormat, TextRun, sha256_bytes,
 };
 use revayat_ingest::{
-    clean, import_html_files, import_mineru_with_assets, import_url, inspect_pdf, preview,
-    read_epub, read_pdf, run_tesseract_tsv, survey,
+    RasterBasis, clean, import_html_files, import_mineru_with_assets, import_url, inspect_pdf,
+    preview, read_epub, read_pdf, run_tesseract_tsv, scan_layout, survey,
 };
 use revayat_ooxml::read_docx;
 use serde::Serialize;
@@ -326,25 +326,73 @@ pub fn run_ocr_sidecar(args: OcrSidecarArgs) -> Result<u8> {
         .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
 
     let source_sha256 = revayat_core::sha256_file(&args.input)?;
-    let image_paths: Vec<(u32, PathBuf)> = if is_pdf {
+    let image_paths: Vec<_> = if is_pdf {
+        if !args.dpi.is_finite() || args.dpi <= 0.0 {
+            bail!("OCR render DPI must be finite and positive");
+        }
         let summary = inspect_pdf(&args.input)?;
         let pages_dir = args.out.join("ocr_pages");
-        let selection = summary.scanned_pages.iter().copied().collect();
-        let paths = revayat_ingest::render_pdf_selection(
+        let selection: BTreeSet<_> = summary.scanned_pages.iter().copied().collect();
+        let mut native = revayat_ingest::native_scan_rasters(
             &args.input,
-            &pages_dir,
-            args.dpi,
-            Some(&selection),
+            &selection,
+            &pages_dir.join("native"),
         )?;
-        summary.scanned_pages.into_iter().zip(paths).collect()
+        let fallback: BTreeSet<_> = selection
+            .iter()
+            .copied()
+            .filter(|number| !native.contains_key(number))
+            .collect();
+        let paths = if fallback.is_empty() {
+            Vec::new()
+        } else {
+            revayat_ingest::render_pdf_selection(
+                &args.input,
+                &pages_dir,
+                args.dpi,
+                Some(&fallback),
+            )?
+        };
+        let mut rendered = fallback
+            .into_iter()
+            .zip(paths)
+            .collect::<std::collections::BTreeMap<_, _>>();
+        selection
+            .into_iter()
+            .map(|number| {
+                if let Some(path) = native.remove(&number) {
+                    Ok((number, path, RasterBasis::NativePdfImage))
+                } else {
+                    let path = rendered
+                        .remove(&number)
+                        .context("missing OCR raster for a selected PDF page")?;
+                    Ok((number, path, RasterBasis::RenderedPdfPage))
+                }
+            })
+            .collect::<Result<_>>()?
     } else {
-        vec![(1, args.input.clone())]
+        vec![(1, args.input.clone(), RasterBasis::SourceImage)]
     };
 
     let mut pages = Vec::with_capacity(image_paths.len());
-    for (number, image_path) in &image_paths {
+    let mut layout = Vec::with_capacity(image_paths.len());
+    for (number, image_path, basis) in &image_paths {
+        let raster_sha256 = revayat_core::sha256_file(image_path)?;
         let mut page = run_tesseract_tsv(image_path, &args.lang, 120)?;
         page.page_number = *number;
+        let mut analysis = scan_layout(image_path, &page, *basis)?;
+        if analysis.raster_sha256 != raster_sha256 {
+            bail!("OCR raster changed while recognition was running for page {number}");
+        }
+        if is_pdf {
+            analysis.review_image = Some(
+                image_path
+                    .strip_prefix(&args.out)?
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            );
+        }
+        layout.push(analysis);
         pages.push(page);
     }
     if revayat_core::sha256_file(&args.input)? != source_sha256 {
@@ -353,12 +401,13 @@ pub fn run_ocr_sidecar(args: OcrSidecarArgs) -> Result<u8> {
 
     let sidecar_path = args.out.join("ocr_sidecar.json");
     let encoded = serde_json::to_string_pretty(&serde_json::json!({
-        "schema": "revayat-novel/ocr-sidecar@1",
+        "schema": "revayat-novel/ocr-sidecar@2",
         "recognition": "tesseract-tsv",
         "source_sha256": source_sha256,
         "language": args.lang,
         "raster_dpi": is_pdf.then_some(args.dpi),
         "pages": pages,
+        "layout": layout,
     }))?;
     revayat_ingest::publish_input(&sidecar_path, encoded.as_bytes())
         .with_context(|| format!("write {}", sidecar_path.display()))?;
@@ -414,6 +463,7 @@ fn read_plain_text(path: &std::path::Path) -> Result<BookDocument> {
         title: title.clone(),
         language: "en".into(),
         page_geometry: PageGeometry::default(),
+        sections: Vec::new(),
         chapters: vec![Chapter {
             id: "ch0001".into(),
             index: 1,

@@ -1,6 +1,17 @@
 # Editorial review and delivery
 
-Build translation worksheets before dispatching work. Keep the source snapshot, manifests, and replies in the work directory. The worksheet character and token limits include its Markdown envelope. Check any glossary or other context supplied separately against the model's remaining budget.
+Build translation worksheets before dispatching work. Keep the source snapshot, manifests, and replies in the work directory.
+
+```text
+revayat-novel chunk build <work> --glossary glossary.json --voice voice.md --neighbors 2
+revayat-novel pages build <work> --glossary glossary.json --voice voice.md --neighbors 2
+```
+
+All three options are optional. `--glossary` takes an approved glossary JSON file, `--voice` takes a UTF-8 brief, and `--neighbors` supplies up to three original source excerpts on either side. The worksheet includes applicable locked entries, voice cards, the supplied brief, and the selected excerpts in a read-only JSON frame. Translate only the units headed by `@@`. Echo the request line and unit headers. Leave the context frame out of the reply.
+
+`--max-chars` and `--max-tokens` include the rendered worksheet and the minimum reply envelope when context is enabled. Reserve model capacity for the translated answer. Neighbor excerpts are bounded and identified by source unit. Oversized guidance or indivisible prose produces a named refusal. The builder keeps complete translatable prose.
+
+The manifest records the dependency files and their hashes. A changed or missing file blocks status, merge, and later verification. A changed source neighbor also blocks a page reply. Keep the old worksheets and replies in their original work directory when rebuilding for changed inputs. Use a fresh work directory with the original source, and obtain replies bound to the new request. Existing context-free worksheets retain their request format. Final QA checks locked glossary obligations when the translation bound an explicit glossary.
 
 ## Meaning and fluency
 

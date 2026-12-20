@@ -34,6 +34,7 @@ fn source() -> BookDocument {
                 source_sha256: hash.clone(),
                 source_locator: None,
                 pages: vec![PageProvenance {
+                    geometry: None,
                     page_number: index,
                     source_sha256: hash.clone(),
                 }],

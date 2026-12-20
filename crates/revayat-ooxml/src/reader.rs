@@ -1,8 +1,8 @@
 use std::{collections::BTreeMap, fs, io::Write, path::Path};
 
 use revayat_core::{
-    AssetRecord, Block, BookDocument, Chapter, Footnote, FootnoteOrigin, NotePlacement,
-    Orientation, PageGeometry, SourceFormat, TextRun, sha256_file,
+    AssetRecord, Block, BookDocument, Chapter, DocumentSection, Footnote, FootnoteOrigin,
+    NotePlacement, SourceFormat, TextRun, sha256_file,
 };
 use roxmltree::Node;
 
@@ -19,12 +19,10 @@ pub fn read_docx(path: &Path, assets_dir: &Path) -> Result<BookDocument, OoxmlEr
     let xml = package.xml(&main)?;
     let doc = opc::parse(&xml, &main)?;
     let body = body(doc.root_element())?;
-    let geometry = page_geometry(body)?;
     let rels = package.relationships(&main)?;
     let types = package.content_types()?;
     let (title, lang) = metadata(&mut package, path)?;
     let mut book = BookDocument::new(SourceFormat::Docx, sha256_file(path)?, title, lang);
-    book.page_geometry = geometry;
     let mut anchors = BTreeMap::new();
     for n in body
         .descendants()
@@ -50,11 +48,24 @@ pub fn read_docx(path: &Path, assets_dir: &Path) -> Result<BookDocument, OoxmlEr
         anchors,
         notes: Vec::new(),
         book_title: book.title.clone(),
+        sections: Vec::new(),
     };
     let mut blocks = intake.blocks(body, &rels)?;
     if blocks.is_empty() {
         return Err(OoxmlError::Package("no supported book content".into()));
     }
+    if !body
+        .last_element_child()
+        .is_some_and(|n| n.has_tag_name((W, "sectPr")))
+    {
+        intake.sections.push(DocumentSection {
+            end: blocks.len(),
+            index: intake.sections.len(),
+            ..Default::default()
+        });
+    }
+    book.page_geometry = intake.sections[0].geometry;
+    book.sections = std::mem::take(&mut intake.sections);
     materialize_notes(
         book_partition(&mut blocks, &mut book)?,
         &mut intake,
@@ -108,42 +119,6 @@ pub(crate) fn body<'a, 'input>(root: Node<'a, 'input>) -> Result<Node<'a, 'input
         return Err(OoxmlError::Package("expected Word document".into()));
     }
     child(root, W, "body").ok_or_else(|| OoxmlError::Package("missing Word body".into()))
-}
-
-pub(crate) fn page_geometry(body: Node<'_, '_>) -> Result<PageGeometry, OoxmlError> {
-    let mut found = None;
-    for section in body.descendants().filter(|n| n.has_tag_name((W, "sectPr"))) {
-        let mut page = PageGeometry::default();
-        if let Some(sz) = child(section, W, "pgSz") {
-            page.width_twips = measure(sz, "w")?;
-            page.height_twips = measure(sz, "h")?;
-            page.orientation = if sz.attribute((W, "orient")) == Some("landscape")
-                || page.width_twips > page.height_twips
-            {
-                Orientation::Landscape
-            } else {
-                Orientation::Portrait
-            };
-        }
-        if let Some(m) = child(section, W, "pgMar") {
-            page.margin_top_twips = measure(m, "top")?;
-            page.margin_bottom_twips = measure(m, "bottom")?;
-            (page.margin_inner_twips, page.margin_outer_twips) =
-                if child(section, W, "bidi").is_some_and(on) {
-                    (measure(m, "right")?, measure(m, "left")?)
-                } else {
-                    (measure(m, "left")?, measure(m, "right")?)
-                };
-        }
-        page.validate()?;
-        if found.as_ref().is_some_and(|previous| previous != &page) {
-            return Err(OoxmlError::Unsupported(
-                "different section geometries cannot be represented in Book IR".into(),
-            ));
-        }
-        found = Some(page);
-    }
-    Ok(found.unwrap_or_default())
 }
 
 pub(crate) fn measure(n: Node<'_, '_>, name: &str) -> Result<u32, OoxmlError> {
@@ -323,6 +298,7 @@ pub(crate) struct Intake<'a> {
     anchors: BTreeMap<String, String>,
     notes: Vec<NoteOccurrence>,
     book_title: String,
+    sections: Vec<DocumentSection>,
 }
 
 pub(crate) fn block_id(n: Node<'_, '_>, instance: usize) -> String {
@@ -353,6 +329,20 @@ impl Intake<'_> {
                     )));
                 }
             }
+            if container.has_tag_name((W, "body"))
+                && let Some(section) = crate::sections::section_node(n)
+            {
+                if n == section && n.next_sibling_element().is_some() {
+                    return Err(OoxmlError::Package("nonterminal body section".into()));
+                }
+                self.sections.push(crate::sections::read(
+                    self.package,
+                    rels,
+                    section,
+                    self.sections.len(),
+                    blocks.len(),
+                )?);
+            }
         }
         Ok(blocks)
     }
@@ -367,6 +357,19 @@ impl Intake<'_> {
         let style = ppr
             .and_then(|p| child(p, W, "pStyle"))
             .and_then(|p| p.attribute((W, "val")));
+        if matches!(style, Some("RevayatSectionBoundary" | "RevayatSectionPage"))
+            && crate::sections::section_node(n).is_some()
+            && n.children().filter(Node::is_element).all(|v| {
+                v.has_tag_name((W, "pPr"))
+                    || v.has_tag_name((W, "bookmarkStart"))
+                    || v.has_tag_name((W, "bookmarkEnd"))
+            })
+        {
+            if style == Some("RevayatSectionPage") {
+                out.push(Block::PageBreak { id: block_id(n, 0) });
+            }
+            return Ok(());
+        }
         if style == Some("RevayatBookTitle")
             && text_of(n)
                 == crate::docqa::rendered_text(&[TextRun {
