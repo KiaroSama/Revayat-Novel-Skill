@@ -8,7 +8,7 @@ use revayat_core::{
 };
 use revayat_ingest::{
     clean, import_html_files, import_mineru_with_assets, import_url, inspect_pdf, preview,
-    read_epub, read_pdf, render_pdf_pages, run_tesseract_tsv, survey,
+    read_epub, read_pdf, run_tesseract_tsv, survey,
 };
 use revayat_ooxml::read_docx;
 use serde::Serialize;
@@ -20,6 +20,15 @@ pub struct ExtractArgs {
     /// Output working directory (writes book.json and lossless assets/)
     #[arg(long)]
     pub out: PathBuf,
+    /// Override the source language, for example ja or zh-Hant.
+    #[arg(long)]
+    pub source_lang: Option<String>,
+    /// Original recognition sidecar for explicitly reviewed scanned PDF pages
+    #[arg(long, requires = "ocr_review")]
+    pub ocr_sidecar: Option<PathBuf>,
+    /// Source-bound transcript and role decisions for each detected scanned page
+    #[arg(long, requires = "ocr_sidecar")]
+    pub ocr_review: Option<PathBuf>,
     /// Emit machine-readable JSON summary
     #[arg(long)]
     pub json: bool,
@@ -105,13 +114,34 @@ struct ExtractSummary {
 }
 
 pub fn run_extract(args: ExtractArgs) -> Result<u8> {
+    if let Some(lang) = &args.source_lang {
+        let mut parts = lang.split('-');
+        let primary = parts.next().unwrap_or_default();
+        if !(2..=8).contains(&primary.len())
+            || !primary.bytes().all(|b| b.is_ascii_alphabetic())
+            || parts.any(|s| {
+                !(1..=8).contains(&s.len()) || !s.bytes().all(|b| b.is_ascii_alphanumeric())
+            })
+        {
+            bail!("invalid source language tag");
+        }
+    }
+    if args.ocr_review.is_some()
+        && (args.input.is_dir()
+            || !args
+                .input
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf")))
+    {
+        bail!("reviewed OCR requires a PDF source");
+    }
     fs::create_dir_all(&args.out)
         .with_context(|| format!("create work dir {}", args.out.display()))?;
     let assets_dir = args.out.join("assets");
     fs::create_dir_all(&assets_dir)
         .with_context(|| format!("create assets dir {}", assets_dir.display()))?;
 
-    let book: BookDocument = if args.input.is_dir() {
+    let mut book: BookDocument = if args.input.is_dir() {
         let mut files: Vec<PathBuf> = fs::read_dir(&args.input)
             .with_context(|| format!("read directory {}", args.input.display()))?
             .filter_map(|e| e.ok().map(|e| e.path()))
@@ -136,7 +166,19 @@ pub fn run_extract(args: ExtractArgs) -> Result<u8> {
         match ext.as_str() {
             "docx" => read_docx(&args.input, &assets_dir)?,
             "epub" => read_epub(&args.input, &assets_dir)?,
-            "pdf" => read_pdf(&args.input, &assets_dir)?,
+            "pdf" => {
+                let book = match (&args.ocr_sidecar, &args.ocr_review) {
+                    (Some(sidecar), Some(review)) => revayat_ingest::read_pdf_with_reviewed_ocr(
+                        &args.input,
+                        &args.out,
+                        sidecar,
+                        review,
+                    )?,
+                    _ => read_pdf(&args.input, &assets_dir)?,
+                };
+                revayat_ingest::stage_pdf_source(&args.input, &args.out, &book.source_sha256)?;
+                book
+            }
             "html" | "htm" => import_html_files(std::slice::from_ref(&args.input), &assets_dir)?,
             "txt" | "md" => read_plain_text(&args.input)?,
             other => bail!(
@@ -145,6 +187,9 @@ pub fn run_extract(args: ExtractArgs) -> Result<u8> {
         }
     };
 
+    if let Some(language) = args.source_lang {
+        book.language = language;
+    }
     let book_path = args.out.join(BOOK_FILENAME);
     save_book(&book_path, &book)?;
     let summary = ExtractSummary {
@@ -273,22 +318,41 @@ pub fn run_ocr_sidecar(args: OcrSidecarArgs) -> Result<u8> {
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
 
-    let image_paths: Vec<PathBuf> = if is_pdf {
-        let _summary = inspect_pdf(&args.input)?;
+    let source_sha256 = revayat_core::sha256_file(&args.input)?;
+    let image_paths: Vec<(u32, PathBuf)> = if is_pdf {
+        let summary = inspect_pdf(&args.input)?;
         let pages_dir = args.out.join("ocr_pages");
-        render_pdf_pages(&args.input, &pages_dir, args.dpi)?
+        let selection = summary.scanned_pages.iter().copied().collect();
+        let paths = revayat_ingest::render_pdf_selection(
+            &args.input,
+            &pages_dir,
+            args.dpi,
+            Some(&selection),
+        )?;
+        summary.scanned_pages.into_iter().zip(paths).collect()
     } else {
-        vec![args.input.clone()]
+        vec![(1, args.input.clone())]
     };
 
     let mut pages = Vec::with_capacity(image_paths.len());
-    for image_path in &image_paths {
-        let page = run_tesseract_tsv(image_path, &args.lang, 120)?;
+    for (number, image_path) in &image_paths {
+        let mut page = run_tesseract_tsv(image_path, &args.lang, 120)?;
+        page.page_number = *number;
         pages.push(page);
+    }
+    if revayat_core::sha256_file(&args.input)? != source_sha256 {
+        bail!("OCR source changed while recognition was running");
     }
 
     let sidecar_path = args.out.join("ocr_sidecar.json");
-    let encoded = serde_json::to_string_pretty(&pages)?;
+    let encoded = serde_json::to_string_pretty(&serde_json::json!({
+        "schema": "revayat-novel/ocr-sidecar@1",
+        "recognition": "tesseract-tsv",
+        "source_sha256": source_sha256,
+        "language": args.lang,
+        "raster_dpi": is_pdf.then_some(args.dpi),
+        "pages": pages,
+    }))?;
     fs::write(&sidecar_path, encoded.as_bytes())
         .with_context(|| format!("write {}", sidecar_path.display()))?;
 

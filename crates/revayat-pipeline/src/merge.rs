@@ -5,7 +5,7 @@ use std::{
 
 use revayat_core::{
     Block, BookDocument, Footnote, FootnoteOrigin, InlineSpan, PublishedKind, TextRun, base_of,
-    footnote_refs_with_local, parse_markup, render_spans, rewrite_footnote_refs,
+    footnote_refs_with_local, parse_markup, published_digest, render_spans, rewrite_footnote_refs,
 };
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +20,23 @@ use crate::{
 pub struct MergeReport {
     pub applied: Vec<String>,
     pub translator_notes: usize,
+}
+
+type NoteNumbers = BTreeMap<String, BTreeMap<String, u32>>;
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChunkRevision {
+    revision: String,
+    note_numbers: NoteNumbers,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChunkReceipt {
+    source: String,
+    before: ChunkRevision,
+    after: ChunkRevision,
 }
 
 pub(crate) fn validate_reply(sheet: &Worksheet, reply: &Worksheet) -> Result<(), PipelineError> {
@@ -105,6 +122,15 @@ pub fn adopt_translator_notes(
     sheet: &Worksheet,
     reply: &Worksheet,
 ) -> Result<(Vec<Footnote>, BTreeMap<String, String>), PipelineError> {
+    adopt_notes(book, sheet, reply, &mut NoteNumbers::new())
+}
+
+fn adopt_notes(
+    book: &BookDocument,
+    sheet: &Worksheet,
+    reply: &Worksheet,
+    note_numbers: &mut NoteNumbers,
+) -> Result<(Vec<Footnote>, BTreeMap<String, String>), PipelineError> {
     validate_reply(sheet, reply)?;
     let source = source_units(book)?;
     let owners: BTreeSet<_> = source.iter().map(|unit| unit.id.as_str()).collect();
@@ -118,6 +144,11 @@ pub fn adopt_translator_notes(
         .footnotes
         .iter()
         .map(|note| note.number)
+        .chain(
+            note_numbers
+                .values()
+                .flat_map(|sheet| sheet.values().copied()),
+        )
         .max()
         .unwrap_or_default();
     let ids = book
@@ -125,6 +156,7 @@ pub fn adopt_translator_notes(
         .iter()
         .map(|note| note.id.as_str())
         .collect::<BTreeSet<_>>();
+    let owned = note_numbers.entry(sheet.id.clone()).or_default();
     for item in &reply.units[sheet.units.len()..] {
         let anchor = reply.units[..sheet.units.len()]
             .iter()
@@ -134,30 +166,37 @@ pub fn adopt_translator_notes(
         let chapter = locations.get(owner).copied().flatten().ok_or_else(|| {
             PipelineError::Worksheet(format!("footnote {} has no chapter", item.id))
         })?;
-        let id = loop {
-            number = number
-                .checked_add(1)
-                .ok_or_else(|| PipelineError::Worksheet("footnote numbering overflow".into()))?;
-            let id = format!("fn{number:04}");
-            if !ids.contains(id.as_str()) {
-                break id;
+        let assigned = if let Some(&known) = owned.get(&item.id) {
+            known
+        } else {
+            loop {
+                number = number.checked_add(1).ok_or_else(|| {
+                    PipelineError::Worksheet("footnote numbering overflow".into())
+                })?;
+                if !ids.contains(format!("fn{number:04}").as_str()) {
+                    owned.insert(item.id.clone(), number);
+                    break number;
+                }
             }
         };
+        let id = format!("fn{assigned:04}");
         let runs = parse_markup(&item.text)
             .into_iter()
             .map(|span| TextRun {
                 text: span.text,
                 bold: span.bold,
                 italic: span.italic,
+                verbatim: span.verbatim,
                 ..Default::default()
             })
             .collect();
         notes.push(Footnote {
             id: id.clone(),
-            number,
+            number: assigned,
             origin_chapter: Some(chapter.into()),
             anchor_block: Some(owner.into()),
             origin: FootnoteOrigin::Translator,
+            placement: revayat_core::NotePlacement::Footnote,
             blocks: vec![Block::Paragraph {
                 id: format!("{id}-translation"),
                 runs,
@@ -298,12 +337,20 @@ pub fn apply_units(
 
 pub(crate) fn apply_replies(
     book: &mut BookDocument,
+    answers: Vec<(Worksheet, Worksheet)>,
+) -> Result<MergeReport, PipelineError> {
+    apply_replies_with_notes(book, answers, &mut NoteNumbers::new())
+}
+
+fn apply_replies_with_notes(
+    book: &mut BookDocument,
     mut answers: Vec<(Worksheet, Worksheet)>,
+    note_numbers: &mut NoteNumbers,
 ) -> Result<MergeReport, PipelineError> {
     let mut candidate = book.clone();
     let mut count = 0;
     for (sheet, reply) in &mut answers {
-        let (notes, mapping) = adopt_translator_notes(&candidate, sheet, reply)?;
+        let (notes, mapping) = adopt_notes(&candidate, sheet, reply, note_numbers)?;
         for target in reply.units.iter_mut().take(sheet.units.len()) {
             target.text = rewrite_footnote_refs(&target.text, &mapping);
         }
@@ -320,10 +367,57 @@ pub(crate) fn apply_replies(
     })
 }
 
+fn chunk_revision(
+    book: &BookDocument,
+    source: &BookDocument,
+    manifest: &chunk::WorksheetManifest,
+    receipt_path: &Path,
+) -> Result<ChunkRevision, PipelineError> {
+    let current = published_digest(book)?;
+    match storage::read_json::<ChunkReceipt>(receipt_path) {
+        Ok(receipt) if receipt.source == manifest.revision && receipt.after.revision == current => {
+            Ok(receipt.after)
+        }
+        Ok(receipt)
+            if receipt.source == manifest.revision && receipt.before.revision == current =>
+        {
+            Ok(receipt.before)
+        }
+        Ok(_) => Err(PipelineError::Stale(receipt_path.into())),
+        Err(PipelineError::Missing(_)) if book == source => Ok(ChunkRevision {
+            revision: current,
+            note_numbers: NoteNumbers::new(),
+        }),
+        Err(PipelineError::Missing(_)) => Err(PipelineError::Stale(receipt_path.into())),
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) fn check_chunk_candidate(
+    book: &BookDocument,
+    source: &BookDocument,
+    manifest: &chunk::WorksheetManifest,
+    dir: &Path,
+    answers: Option<Vec<(Worksheet, Worksheet)>>,
+) -> Result<bool, PipelineError> {
+    let mut before = chunk_revision(book, source, manifest, &dir.join("merge-revisions.json"))?;
+    let Some(answers) = answers else {
+        return Ok(false);
+    };
+    let mut candidate = source.clone();
+    apply_replies_with_notes(&mut candidate, answers, &mut before.note_numbers)?;
+    Ok(&candidate == book && book != source)
+}
+
 pub fn merge_work_dir(work_dir: &Path) -> Result<MergeReport, PipelineError> {
     let dir = work_dir.join(chunk::CHUNKS_DIR);
+    let path = dir.join(chunk::MANIFEST_FILENAME);
+    let receipt_path = dir.join("merge-revisions.json");
+    let _guard = revayat_core::BookLock::acquire(&path)?;
     storage::edit_book(&work_dir.join(revayat_core::BOOK_FILENAME), |book| {
-        let manifest = chunk::load_current(book, &dir)?;
+        let mut source = chunk::load_original_source(book, &dir)?;
+        let manifest = chunk::load_current(&source, &dir)?;
+        let before = chunk_revision(book, &source, &manifest, &receipt_path)?;
         let replies = manifest
             .sheets
             .into_iter()
@@ -332,6 +426,24 @@ pub fn merge_work_dir(work_dir: &Path) -> Result<MergeReport, PipelineError> {
                 Ok((sheet, reply))
             })
             .collect::<Result<_, PipelineError>>()?;
-        apply_replies(book, replies)
+        let mut note_numbers = before.note_numbers.clone();
+        let report = apply_replies_with_notes(&mut source, replies, &mut note_numbers)?;
+        if *book == source {
+            return Ok(MergeReport::default());
+        }
+        let after = ChunkRevision {
+            revision: published_digest(&source)?,
+            note_numbers,
+        };
+        storage::write_json(
+            &receipt_path,
+            &ChunkReceipt {
+                source: manifest.revision,
+                before,
+                after,
+            },
+        )?;
+        *book = source;
+        Ok(report)
     })
 }

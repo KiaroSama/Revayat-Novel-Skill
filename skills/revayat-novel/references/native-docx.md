@@ -70,15 +70,13 @@ machine-specific font path to the copyable skill.
 
 ## Verify and correct
 
-Run `revayat-novel qa check` with current semantic approvals, build, then run `revayat-novel qa docx` against the actual output and source IR.
+Build, then run `revayat-novel qa docx <candidate.docx> --work <work>` against the actual output and Book IR.
 This checks package structure and relationships, expected notes, image geometry
-and required document parts. Run `revayat-novel doc-qa check` and `revayat-novel render-qa <file.docx> --out <render-dir>` with Word or LibreOffice (`soffice`) where available and compare the final content/geometry.
+and required document parts. Run `revayat-novel render-qa <file.docx> --out <render-dir>` with Word or LibreOffice (`soffice`) where available and compare the final content and geometry.
 
 Open every generated page image. Check joined Persian, actual font, mixed-script
 names, footnote placement, chapter hierarchy, overflow/clipping and illustration
-clarity. Record the evidence with `revayat-novel doc-qa review`, then rerun `revayat-novel doc-qa check` to consume that
-review. Correct the owning IR/build setting and rebuild; do not patch the final
-ZIP while leaving the authoritative book and its approvals stale.
+clarity. Record the visual stages according to [review evidence and delivery](review-contracts.md), then run `revayat-novel doc-qa check <candidate.docx> --work <work>` and `revayat-novel qa check <work>` for final verification. Correct findings in the authoritative IR or build settings and refresh approvals after a rebuild.
 
 Deliver the checked Word file and adjacent workflow-log path. A missing renderer
 or unresolved structure is an explicit unverified area, never an implied pass.

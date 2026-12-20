@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "name": "revayat-novel",
+  "version": "3.5.0",
+  "description": "Translate books into Persian with a six-stage multi-agent workflow. A pure-Rust native binary builds Word files with the bundled Vazirmatn font.",
+  "displayName": "Revayat Novel",
+  "compat": {
+    "source": "native",
+    "manifestDir": ".muse-plugin"
+  },
+  "capabilities": {
+    "skills": [
+      {
+        "id": "great-russian",
+        "path": "skills/great-russian/SKILL.md"
+      },
+      {
+        "id": "humanizer",
+        "path": "skills/humanizer/SKILL.md"
+      },
+      {
+        "id": "persian",
+        "path": "skills/persian/SKILL.md"
+      },
+      {
+        "id": "revayat-novel",
+        "path": "skills/revayat-novel/SKILL.md"
+      }
+    ],
+    "commands": [],
+    "hooks": [],
+    "mcpServers": [],
+    "reminders": []
+  }
+}

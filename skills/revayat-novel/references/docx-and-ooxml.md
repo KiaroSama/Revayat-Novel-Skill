@@ -120,7 +120,7 @@ control-bearing source labels; this is not universal hyperlink translation QA.
 
 ## Verifying the result
 
-Run `revayat-novel qa docx` against the actual output and source Book IR. Use `revayat-novel doc-qa check` for Word/LibreOffice layout evidence, and `revayat-novel render-qa <file.docx> --out <render-dir>` for a render run.
+Run `revayat-novel qa docx <candidate.docx> --work <work>` against the actual output and Book IR. Use `revayat-novel render-qa <candidate.docx> --out <render-dir>` for a Word or LibreOffice render. Inspect the pages and follow [review evidence and delivery](review-contracts.md) before running `revayat-novel doc-qa check <candidate.docx> --work <work>`.
 
 ```bash
 revayat-novel qa docx --help
@@ -158,21 +158,10 @@ reading order, by content: the correspondence is the sequence of note texts, not
 the numeric ids, which Word allocates and renumbers. Matching ids cannot see a
 substituted body, and a set of ids cannot see a duplicated reference.
 
-`doc-qa check` asks a second set of questions, about the assembled book's
-sections. Sizes in the wrong order are each individually legal, so this is
-checked twice - once against the built `w:sectPr` sequence and once against the
-rendered page shapes:
-
-| Code | Severity | Meaning |
-| --- | --- | --- |
-| `section-count` | error | the book declares one number of sections and the document has another: a break was lost or duplicated |
-| `section-size` | error | a section's page size is not the one the book declares for it |
-| `section-property` | error | a section's orientation, margins or start type disagrees with the book |
-| `section-order` | error | the rendered pages do not walk forward through the declared sequence - the renderer disagreed with its own package |
-| `section-package-unread` | warning | the built document's sections could not be read back, so their order was not checked |
-
-All five mean the same thing for a reader: **re-build.** None of them is
-something to fix in `book.json`.
+The package check compares authored text, note anchors, image placement and page
+geometry against the current Book IR. Inspect the rendered pages for visual
+problems such as clipped text and broken joins. `doc-qa check --work` confirms
+that the exact DOCX and reviewed raster files still match the delivery record.
 
 ## A PDF of the finished book
 

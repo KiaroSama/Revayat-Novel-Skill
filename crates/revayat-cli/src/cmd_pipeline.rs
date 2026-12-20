@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, fs, path::PathBuf, time::Duration};
+use std::{fs, path::PathBuf, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
@@ -7,12 +7,13 @@ use revayat_ooxml::{BuildOptions, build_docx, check_docx};
 use revayat_pipeline::{
     batch,
     chunk::{ChunkBudget, build_worksheets, chunk_status},
-    editorial::{FluencyEdit, fluency, meaning},
+    editorial::{FluencyEdit, ReviewClaims, fluency, meaning},
     merge::merge_work_dir,
     pages::{self, VisualReview},
     qa::qa_work_dir,
     render::{render_qa, wordrender},
     run_doctor,
+    stages::{EvidenceFile, RenderEvidence, StageEvidence},
 };
 
 #[derive(Subcommand)]
@@ -82,6 +83,13 @@ pub enum PagesCmd {
     Merge { work: PathBuf, page: u32 },
     /// Build a single-page preview DOCX
     Preview { work: PathBuf, page: u32 },
+    /// Render and compare the manifested source and the page-local preview
+    Render {
+        work: PathBuf,
+        page: u32,
+        #[arg(long, default_value_t = 120)]
+        timeout: u64,
+    },
     /// Record visual review findings for a page
     Review {
         work: PathBuf,
@@ -91,6 +99,8 @@ pub enum PagesCmd {
     },
     /// Accept a reviewed page
     Accept { work: PathBuf, page: u32 },
+    /// Record checked evidence for a translation stage
+    RecordStage { work: PathBuf, evidence: PathBuf },
 }
 
 #[derive(Args)]
@@ -127,7 +137,7 @@ pub enum FluencyCmd {
     Record {
         work: PathBuf,
         #[arg(long)]
-        request: String,
+        claims: PathBuf,
         #[arg(long)]
         edits: PathBuf,
     },
@@ -147,11 +157,9 @@ pub enum MeaningCmd {
     Record {
         work: PathBuf,
         #[arg(long)]
-        request: String,
+        claims: PathBuf,
         #[arg(long)]
         findings: PathBuf,
-        #[arg(long = "reviewed")]
-        reviewed: Vec<String>,
     },
     Status {
         work: PathBuf,
@@ -188,7 +196,9 @@ pub enum DocQaCmd {
     Review {
         docx: PathBuf,
         #[arg(long)]
-        work: Option<PathBuf>,
+        work: PathBuf,
+        #[arg(long)]
+        evidence: PathBuf,
         #[arg(long)]
         json: bool,
     },
@@ -233,6 +243,9 @@ pub struct WordRenderArgs {
 
 #[derive(Args)]
 pub struct DoctorArgs {
+    /// Compare the embedded logo with an original PNG.
+    #[arg(long)]
+    pub verify_logo: Option<PathBuf>,
     /// Emit machine-readable JSON output
     #[arg(long)]
     pub json: bool,
@@ -274,8 +287,8 @@ pub fn run_chunk(cmd: ChunkCmd) -> Result<u8> {
                 println!("{}", serde_json::to_string_pretty(&status)?);
             } else {
                 println!(
-                    "Worksheets: {} answered, {} pending, {} invalid",
-                    status.answered, status.pending, status.invalid
+                    "Worksheets: {} answered, {} merged, {} pending, {} invalid",
+                    status.answered, status.merged, status.pending, status.invalid
                 );
             }
         }
@@ -354,6 +367,15 @@ pub fn run_pages(cmd: PagesCmd) -> Result<u8> {
                 serde_json::to_string_pretty(&pages::preview(&work, page)?)?
             );
         }
+        PagesCmd::Render {
+            work,
+            page,
+            timeout,
+        } => {
+            let report = pages::render(&work, page, Duration::from_secs(timeout))?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            return Ok(u8::from(!report.findings.is_empty()));
+        }
         PagesCmd::Review {
             work,
             page,
@@ -362,16 +384,19 @@ pub fn run_pages(cmd: PagesCmd) -> Result<u8> {
             let raw = fs::read_to_string(&verdict)
                 .with_context(|| format!("read visual review {}", verdict.display()))?;
             let review: VisualReview = serde_json::from_str(&raw)?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&pages::review(&work, page, &review)?)?
-            );
+            let result = pages::review(&work, page, &review)?;
+            println!("{}", serde_json::to_string_pretty(&result)?);
+            return Ok(u8::from(result != revayat_core::PageState::QaPassed));
         }
         PagesCmd::Accept { work, page } => {
             println!(
                 "{}",
                 serde_json::to_string_pretty(&pages::accept(&work, page)?)?
             );
+        }
+        PagesCmd::RecordStage { work, evidence } => {
+            let stage: StageEvidence = serde_json::from_slice(&fs::read(&evidence)?)?;
+            pages::record_stage(&work, stage.stage, &evidence, 0)?;
         }
     }
     Ok(0)
@@ -421,15 +446,16 @@ pub fn run_fluency(cmd: FluencyCmd) -> Result<u8> {
         }
         FluencyCmd::Record {
             work,
-            request,
+            claims,
             edits,
         } => {
             let raw = fs::read_to_string(&edits)
                 .with_context(|| format!("read fluency edits {}", edits.display()))?;
             let parsed: Vec<FluencyEdit> = serde_json::from_str(&raw)?;
+            let claims: ReviewClaims = serde_json::from_slice(&fs::read(&claims)?)?;
             println!(
                 "{}",
-                serde_json::to_string_pretty(&fluency::record(&work, &request, parsed)?)?
+                serde_json::to_string_pretty(&fluency::record(&work, claims, parsed)?)?
             );
         }
         FluencyCmd::Apply { work } => {
@@ -455,17 +481,16 @@ pub fn run_meaning(cmd: MeaningCmd) -> Result<u8> {
         }
         MeaningCmd::Record {
             work,
-            request,
+            claims,
             findings,
-            reviewed,
         } => {
             let raw = fs::read_to_string(&findings)
                 .with_context(|| format!("read meaning findings {}", findings.display()))?;
             let parsed: Vec<Finding> = serde_json::from_str(&raw)?;
-            let set: BTreeSet<String> = reviewed.into_iter().collect();
+            let claims: ReviewClaims = serde_json::from_slice(&fs::read(&claims)?)?;
             println!(
                 "{}",
-                serde_json::to_string_pretty(&meaning::record(&work, &request, parsed, set)?)?
+                serde_json::to_string_pretty(&meaning::record(&work, claims, parsed)?)?
             );
         }
         MeaningCmd::Status { work } => {
@@ -500,8 +525,29 @@ pub fn run_qa(cmd: QaCmd) -> Result<u8> {
 
 pub fn run_doc_qa(cmd: DocQaCmd) -> Result<u8> {
     match cmd {
-        DocQaCmd::Check { docx, work, json } | DocQaCmd::Review { docx, work, json } => {
+        DocQaCmd::Check { docx, work, json } => {
+            if let Some(work) = &work {
+                revayat_pipeline::stages::check_delivery_document(work, &docx)?;
+            }
             run_docx_check(docx, work, json)
+        }
+        DocQaCmd::Review {
+            docx,
+            work,
+            evidence,
+            json,
+        } => {
+            let stage: StageEvidence = serde_json::from_slice(&fs::read(&evidence)?)?;
+            if !matches!(
+                stage.stage,
+                revayat_core::TranslationStage::RecheckAndRepair
+                    | revayat_core::TranslationStage::FinalReviewDelivery
+            ) || stage.document.as_ref() != Some(&EvidenceFile::capture(&docx)?)
+            {
+                bail!("review evidence must identify the supplied DOCX and a visual review stage");
+            }
+            pages::record_stage(&work, stage.stage, &evidence, 0)?;
+            run_docx_check(docx, Some(work), json)
         }
     }
 }
@@ -536,9 +582,22 @@ pub fn run_render_qa(args: RenderQaArgs) -> Result<u8> {
         if args.timeout == 0 {
             bail!("timeout must be greater than zero");
         }
+        let document = EvidenceFile::capture(&docx)?;
         let rendered = wordrender(&docx, &out_dir, Duration::from_secs(args.timeout))?;
         let target_dir = out_dir.join("target_pages");
         let target_pngs = revayat_ingest::render_pdf_pages(&rendered.pdf, &target_dir, args.dpi)?;
+        let evidence = RenderEvidence {
+            document,
+            pdf: EvidenceFile::capture(&rendered.pdf)?,
+            pages: target_pngs
+                .iter()
+                .map(|path| EvidenceFile::capture(path))
+                .collect::<Result<_, _>>()?,
+        };
+        if evidence.document != EvidenceFile::capture(&docx)? || evidence.pages.is_empty() {
+            bail!("rendered document changed or produced no review pages");
+        }
+        let evidence_path = out_dir.join("render-evidence.json");
         if let Some(source_pdf) = args.source {
             let source_dir = out_dir.join("source_pages");
             let source_pngs = revayat_ingest::render_pdf_pages(&source_pdf, &source_dir, args.dpi)?;
@@ -558,13 +617,19 @@ pub fn run_render_qa(args: RenderQaArgs) -> Result<u8> {
                 "source_pages": source_pngs.len(),
                 "target_pages": target_pngs.len(),
                 "comparisons": reports,
+                "render_evidence": (!any_finding).then_some(&evidence_path),
             });
+            if !any_finding {
+                evidence.write(&evidence_path)?;
+            }
             println!("{}", serde_json::to_string_pretty(&summary)?);
             return Ok(if any_finding { 1 } else { 0 });
         }
+        evidence.write(&evidence_path)?;
         let summary = serde_json::json!({
             "pdf": rendered.pdf,
             "target_pages": target_pngs,
+            "render_evidence": evidence_path,
         });
         println!("{}", serde_json::to_string_pretty(&summary)?);
         return Ok(0);
@@ -601,6 +666,12 @@ pub fn run_wordrender(args: WordRenderArgs) -> Result<u8> {
 }
 
 pub fn run_doctor_cmd(args: DoctorArgs) -> Result<u8> {
+    if let Some(path) = args.verify_logo {
+        anyhow::ensure!(
+            std::fs::read(path)? == include_bytes!("../assets/Logo.png").as_slice(),
+            "embedded logo mismatch"
+        );
+    }
     let report = run_doctor(args.root.as_deref());
     if args.json {
         println!("{}", serde_json::to_string_pretty(&report)?);

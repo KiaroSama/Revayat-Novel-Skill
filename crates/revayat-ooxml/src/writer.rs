@@ -5,7 +5,7 @@ use crate::{
     opc::{self, A, CT, MAIN_TYPE, MAX_PART, PR, R, W, WP, escape},
     render::{Relationships, Renderer, geometry, paragraph},
 };
-use revayat_core::{BookDocument, sha256_bytes};
+use revayat_core::{Block, BookDocument, TextRun, sha256_bytes};
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -109,7 +109,7 @@ pub fn build_docx(
         book.footnotes
             .iter()
             .enumerate()
-            .map(|(i, n)| (n.id.as_str(), i + 1)),
+            .map(|(i, n)| (n.id.as_str(), (i + 1, n.placement))),
     );
     let mut writer = Renderer::new(&targets, &note_ids);
     for chapter in &book.chapters {
@@ -129,7 +129,7 @@ pub fn build_docx(
             &mut types,
             "word/header1.xml",
             "header",
-            furniture("hdr", text, false),
+            furniture(&writer, "hdr", text, false)?,
         )?;
     }
     if options.footer.is_some() || options.page_numbers {
@@ -143,41 +143,75 @@ pub fn build_docx(
             "word/footer1.xml",
             "footer",
             furniture(
+                &writer,
                 "ftr",
                 options.footer.as_deref().unwrap_or_default(),
                 options.page_numbers,
-            ),
+            )?,
         )?;
     }
     let mut body = String::new();
+    if !book.title.trim().is_empty() {
+        let run = TextRun {
+            text: book.title.clone(),
+            ..TextRun::default()
+        };
+        body.push_str(&paragraph(
+            &writer.runs(&[run], &mut main)?,
+            Some("RevayatBookTitle"),
+        ));
+    }
     if options.toc {
-        body.push_str(&toc(book));
+        body.push_str(&toc(book, &writer, &mut main)?);
     }
     for chapter in &book.chapters {
         writer.blocks(&mut body, &chapter.blocks, &mut main)?;
     }
     body.push_str(&geometry(&book.page_geometry, &headers));
-    if !book.footnotes.is_empty() {
-        main.add("footnotes", "footnotes.xml", false);
-        let mut notes = Relationships::default();
-        let mut text = format!("<w:footnotes {}>", namespaces());
-        text.push_str(r#"<w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>"#);
-        for (i, note) in book.footnotes.iter().enumerate() {
-            text.push_str(&format!(r#"<w:footnote w:id="{}"><w:p><w:pPr><w:bidi/><w:jc w:val="start"/></w:pPr><w:r><w:rPr>{FONT_RUN}<w:rtl/></w:rPr><w:footnoteRef/></w:r></w:p>"#,i+1));
-            writer.blocks(&mut text, &note.blocks, &mut notes)?;
-            text.push_str("</w:footnote>");
+    for placement in opc::NOTE_PLACEMENTS {
+        let selected: Vec<_> = book
+            .footnotes
+            .iter()
+            .enumerate()
+            .filter(|(_, note)| note.placement == placement)
+            .collect();
+        if selected.is_empty() {
+            continue;
         }
-        text.push_str("</w:footnotes>");
+        let tag = opc::note_tag(placement);
+        let plural = format!("{tag}s");
+        let name = format!("{plural}.xml");
+        main.add(&plural, &name, false);
+        let mut notes = Relationships::default();
+        let mut text = format!("<w:{plural} {}>", namespaces());
+        let _ = write!(
+            text,
+            r#"<w:{tag} w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:{tag}><w:{tag} w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:{tag}>"#
+        );
+        for (i, note) in selected {
+            let _ = write!(
+                text,
+                r#"<w:{tag} w:id="{}"><w:p><w:pPr><w:bidi/><w:jc w:val="start"/></w:pPr><w:r><w:rPr>{FONT_RUN}<w:rtl/></w:rPr><w:{tag}Ref/></w:r></w:p>"#,
+                i + 1
+            );
+            writer.blocks(&mut text, &note.blocks, &mut notes)?;
+            let _ = write!(text, "</w:{tag}>");
+        }
+        let _ = write!(text, "</w:{plural}>");
+        xml_part(&mut zip, &mut types, &format!("word/{name}"), &plural, text)?;
+        if !notes.is_empty() {
+            opc::write_part(&mut zip, &format!("word/_rels/{name}.rels"), notes.xml())?;
+        }
+    }
+    if let Some(numbering) = writer.numbering.xml() {
+        main.add("numbering", "numbering.xml", false);
         xml_part(
             &mut zip,
             &mut types,
-            "word/footnotes.xml",
-            "footnotes",
-            text,
+            "word/numbering.xml",
+            "numbering",
+            numbering,
         )?;
-        if !notes.is_empty() {
-            opc::write_part(&mut zip, "word/_rels/footnotes.xml.rels", notes.xml())?;
-        }
     }
     let document = format!(
         "<w:document {}><w:body>{body}</w:body></w:document>",
@@ -191,7 +225,13 @@ pub fn build_docx(
         "document.main",
         document,
     )?;
-    xml_part(&mut zip, &mut types, "word/styles.xml", "styles", styles())?;
+    xml_part(
+        &mut zip,
+        &mut types,
+        "word/styles.xml",
+        "styles",
+        styles(&writer.numbering.styles()),
+    )?;
     for (name, bytes) in fonts::font_parts() {
         if name.ends_with(".ttf") {
             types.insert(name.clone(), fonts::TTF_CONTENT_TYPE.to_owned());
@@ -267,7 +307,7 @@ fn namespaces() -> String {
     )
 }
 
-fn styles() -> String {
+fn styles(numbered: &str) -> String {
     let mut out = format!(
         r#"<w:styles xmlns:w="{W}"><w:docDefaults><w:rPrDefault><w:rPr>{FONT_RUN}<w:sz w:val="23"/><w:szCs w:val="23"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:bidi/><w:jc w:val="start"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>"#
     );
@@ -278,44 +318,74 @@ fn styles() -> String {
             i - 1
         );
     }
+    out.push_str(r#"<w:style w:type="paragraph" w:styleId="RevayatBookTitle"><w:name w:val="Book Title"/><w:basedOn w:val="Normal"/><w:rPr><w:b/><w:bCs/><w:sz w:val="32"/><w:szCs w:val="32"/></w:rPr></w:style><w:style w:type="character" w:styleId="RevayatVerbatim"><w:name w:val="Verbatim"/></w:style>"#);
+    out.push_str(r#"<w:style w:type="paragraph" w:styleId="Quote"><w:name w:val="Quote"/><w:basedOn w:val="Normal"/><w:pPr><w:ind w:start="360"/></w:pPr></w:style><w:style w:type="paragraph" w:styleId="Caption"><w:name w:val="Caption"/><w:basedOn w:val="Normal"/><w:rPr><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr></w:style>"#);
+    out.push_str(numbered);
     out.push_str("</w:styles>");
     out
 }
 
-fn furniture(tag: &str, text: &str, page: bool) -> String {
-    let text = revayat_core::isolate_persian_line(text);
-    let mut payload = format!(
-        r#"<w:r><w:rPr>{FONT_RUN}<w:rtl/></w:rPr><w:t xml:space="preserve">{}</w:t></w:r>"#,
-        escape(&text)
-    );
+fn furniture(
+    writer: &Renderer<'_>,
+    tag: &str,
+    text: &str,
+    page: bool,
+) -> Result<String, OoxmlError> {
+    let run = TextRun {
+        text: text.into(),
+        ..TextRun::default()
+    };
+    let mut payload = writer.runs(&[run], &mut Relationships::default())?;
     if page {
         payload.push_str(r#"<w:fldSimple w:instr=" PAGE "><w:r><w:rPr><w:rtl/></w:rPr><w:t>1</w:t></w:r></w:fldSimple>"#);
     }
-    format!(
+    Ok(format!(
         "<w:{tag} {}>{}</w:{tag}>",
         namespaces(),
         paragraph(&payload, None)
-    )
+    ))
 }
 
-fn toc(book: &BookDocument) -> String {
+fn toc(
+    book: &BookDocument,
+    writer: &Renderer<'_>,
+    main: &mut Relationships,
+) -> Result<String, OoxmlError> {
     let mut content = String::from(
         r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> TOC \o "1-3" \h \z \u </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#,
     );
-    for block in book.chapters.iter().flat_map(|c| &c.blocks) {
-        if let revayat_core::Block::Heading { id, level, runs } = block {
-            let anchor = crate::render::bookmark(id);
-            if *level <= 3 {
-                let text = runs.iter().map(|r| r.text.as_str()).collect::<String>();
-                let text = revayat_core::isolate_persian_line(&text);
-                let _ = write!(
-                    content,
-                    r#"<w:hyperlink w:anchor="{anchor}"><w:r><w:rPr>{FONT_RUN}<w:rtl/></w:rPr><w:t xml:space="preserve">{}</w:t></w:r></w:hyperlink><w:r><w:br/></w:r>"#,
-                    escape(&text)
-                );
+    fn headings(
+        blocks: &[Block],
+        out: &mut String,
+        writer: &Renderer<'_>,
+        main: &mut Relationships,
+    ) -> Result<(), OoxmlError> {
+        for block in blocks {
+            if let Block::Heading { id, level, runs } = block {
+                let anchor = crate::render::bookmark(id);
+                if *level <= 3 {
+                    let text = runs.iter().map(|r| r.text.as_str()).collect::<String>();
+                    let run = TextRun {
+                        text,
+                        ..TextRun::default()
+                    };
+                    let _ = write!(
+                        out,
+                        r#"<w:hyperlink w:anchor="{anchor}">{}</w:hyperlink><w:r><w:br/></w:r>"#,
+                        writer.runs(&[run], main)?,
+                    );
+                }
+            } else if let Block::Table { rows, .. } = block {
+                for cell in rows.iter().flat_map(|row| &row.cells) {
+                    headings(&cell.blocks, out, writer, main)?;
+                }
             }
         }
+        Ok(())
+    }
+    for chapter in &book.chapters {
+        headings(&chapter.blocks, &mut content, writer, main)?;
     }
     content.push_str(r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#);
-    paragraph(&content, Some("RevayatTOC"))
+    Ok(paragraph(&content, Some("RevayatTOC")))
 }

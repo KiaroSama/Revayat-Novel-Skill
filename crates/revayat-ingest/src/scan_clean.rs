@@ -102,8 +102,9 @@ fn load(path: &Path) -> Result<(ScanSurvey, RgbaImage), IngestError> {
     limits.max_image_height = Some(height_px);
     limits.max_alloc = Some(384 * 1024 * 1024);
     reader.limits(limits);
-    let pixels = reader.decode()?.into_rgba8();
-    let count = pixels.pixels().filter(|p| colored(&p.0)).count();
+    let mut pixels = reader.decode()?.into_rgba8();
+    let count = crate::compute::run(pixels.as_mut(), 0)
+        .unwrap_or_else(|| pixels.pixels().filter(|p| colored(&p.0)).count());
     let colored_fraction = count as f64 / f64::from(width_px) / f64::from(height_px);
     let dpi = density(&bytes, format);
     Ok((
@@ -129,13 +130,19 @@ fn paint(info: &mut ScanSurvey, pixels: &mut RgbaImage, force: bool, ghost_thres
         return;
     }
     let cut = u32::from(ghost_threshold.unwrap_or(244).max(16));
-    for pixel in pixels.pixels_mut().filter(|p| p.0[3] != 0) {
-        let [r, g, b, a] = pixel.0;
-        let brightness =
-            (299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b) + 500) / 1_000;
-        if (colored(&pixel.0) || brightness >= cut) && [r, g, b] != [255; 3] {
-            pixel.0 = [255, 255, 255, a];
-            info.cleaned = true;
+    for tile in pixels.as_mut().chunks_mut(16 * 1024 * 1024) {
+        if let Some(changes) = crate::compute::run(tile, cut) {
+            info.cleaned |= changes != 0;
+            continue;
+        }
+        for pixel in tile.as_chunks_mut::<4>().0.iter_mut().filter(|p| p[3] != 0) {
+            let [r, g, b, a] = *pixel;
+            let brightness =
+                (299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b) + 500) / 1_000;
+            if (colored(pixel) || brightness >= cut) && [r, g, b] != [255; 3] {
+                *pixel = [255, 255, 255, a];
+                info.cleaned = true;
+            }
         }
     }
 }
@@ -201,4 +208,44 @@ pub fn preview(
     let cleaned = out_dir.join("cleaned.png");
     output_png(&cleaned, pixels, info.dpi)?;
     Ok(vec![original, cleaned])
+}
+
+#[cfg(test)]
+mod device_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires a hardware GPU"]
+    fn gpu_matches_cpu_pixels() -> Result<(), Box<dyn std::error::Error>> {
+        let mut pixels = RgbaImage::from_fn(769, 511, |x, y| {
+            image::Rgba([x as u8, y as u8, (x ^ y) as u8, (x * y) as u8])
+        });
+        let count = pixels.pixels().filter(|p| colored(&p.0)).count();
+        let mut info = ScanSurvey {
+            width_px: 769,
+            height_px: 511,
+            dpi: None,
+            colored_fraction: 0.5,
+            cleaned: false,
+        };
+        let mut cpu = pixels.clone();
+        paint(&mut info, &mut cpu, true, Some(170));
+        crate::compute::enable_gpu()?;
+        assert_eq!(crate::compute::run(pixels.as_mut(), 0), Some(count));
+        let mut composite = pixels.clone();
+        assert!(crate::compute::composite_white(&mut composite));
+        for (src, dst) in pixels.pixels().zip(composite.pixels()) {
+            assert_eq!(dst[3], 255);
+            let a = u32::from(src[3]);
+            for i in 0..3 {
+                assert_eq!(
+                    u32::from(dst[i]),
+                    (u32::from(src[i]) * a + 255 * (255 - a)) / 255
+                );
+            }
+        }
+        assert_eq!(crate::compute::run(pixels.as_mut(), 170), Some(1));
+        assert!(cpu == pixels);
+        Ok(())
+    }
 }

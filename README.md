@@ -1,15 +1,17 @@
+<p align="center"><img src="crates/revayat-cli/assets/Logo.png" width="240" alt="Revayat Novel"></p>
+
 <h1 align="center">Revayat Novel · روایت</h1>
 
 <div align="center">
 
 [![CI](https://img.shields.io/github/actions/workflow/status/KiaroSama/Revayat-Novel-Skill/ci.yml?style=flat-square&color=16a34a&label=CI)](.github/workflows/ci.yml)
-[![CodeQL](https://img.shields.io/github/actions/workflow/status/KiaroSama/Revayat-Novel-Skill/codeql.yml?style=flat-square&color=0d9488&label=CodeQL)](.github/workflows/codeql.yml)
+[![Workspace function coverage](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.github.com%2Frepos%2FKiaroSama%2FRevayat-Novel-Skill%2Fcommits%2Fmain%2Fstatus&query=%24.statuses%5B0%5D.description&label=coverage&style=flat-square&color=047857)](https://github.com/KiaroSama/Revayat-Novel-Skill/actions/workflows/ci.yml)
 [![Gitleaks](https://img.shields.io/github/actions/workflow/status/KiaroSama/Revayat-Novel-Skill/gitleaks.yml?style=flat-square&color=2563eb&label=Gitleaks)](.github/workflows/gitleaks.yml)
 [![License](https://img.shields.io/github/license/KiaroSama/Revayat-Novel-Skill?style=flat-square&color=4f46e5)](LICENSE)
 [![Latest Git tag](https://img.shields.io/github/v/tag/KiaroSama/Revayat-Novel-Skill?style=flat-square&color=7c3aed&label=Version)](#releases-and-tags)
-[![Rust 1.100.0](https://img.shields.io/badge/Rust-1.100.0-8b5cf6)](#installation)
+[![Rust 1.100.1](https://img.shields.io/badge/Rust-1.100.1-8b5cf6)](#installation)
 [![64-bit Windows and Linux](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%2864--bit%29-0891b2)](#installation)
-[![Five plugin formats](https://img.shields.io/badge/Plugins-5%20formats-0284c7)](#plugin-formats)
+[![Plugin formats](https://img.shields.io/badge/Plugins-multi--host-0284c7)](#plugin-formats)
 [![Bundled Vazirmatn v33.003](https://img.shields.io/badge/Font-Vazirmatn%20v33.003-059669)](#vazirmatn-font)
 [![Six-stage multi-agent workflow](https://img.shields.io/badge/Workflow-6--stage%20multi--agent-d97706)](#six-stage-workflow)
 [![Repository size](https://img.shields.io/github/repo-size/KiaroSama/Revayat-Novel-Skill?style=flat-square&color=ca8a04)](#repository-layout)
@@ -37,7 +39,7 @@ Build or install the native `revayat-novel` binary for 64-bit Windows or Linux
 package for your target is
 available on [Releases](https://github.com/KiaroSama/Revayat-Novel-Skill/releases),
 use that package and follow its notes. To build from this checkout, use Rust
-`1.100.0` through [rustup](https://rustup.rs/). Use a native linker on Linux
+`1.100.1` through [rustup](https://rustup.rs/). Use a native linker on Linux
 and Visual Studio Build Tools with the C++ workload and Windows SDK on Windows.
 Install a C/C++ toolchain and CMake if needed to build the locked TLS dependencies.
 
@@ -74,6 +76,22 @@ language packs for OCR as needed. LibreOffice (`soffice`) or Microsoft Word on
 Windows is needed to render Word documents for visual review. Their absence
 limits what you can verify; it does not prevent the core CLI from running.
 
+## CPU and GPU processing
+
+CPU is the default. It skips GPU initialization. Add `--device gpu` to offload
+color detection, cleanup of scanned pages and alpha compositing during visual QA.
+Windows supports Vulkan or DirectX 12. Linux uses Vulkan. A missing hardware
+adapter or a failed dispatch falls back to CPU and reports the reason on stderr.
+OCR, document parsing, Word layout and language review use separate tools.
+This setting only controls computation inside Revayat Novel.
+
+    revayat-novel --device cpu clean-scan survey page.png
+    revayat-novel --device gpu clean-scan run page.png --out clean.png
+
+A PDF project keeps a private copy of its source and per-page evidence.
+Run `pages render WORK PAGE` after preview and before review. Keep the work
+directory private. See [editorial review](docs/editorial.md) for evidence formats.
+
 ## Plugin formats
 
 | Host or format | Metadata |
@@ -83,6 +101,13 @@ limits what you can verify; it does not prevent the core CLI from running.
 | Cursor | [Plugin](.cursor-plugin/plugin.json), [marketplace](.cursor-plugin/marketplace.json) |
 | Antigravity | [Plugin](.antigravity-plugin/plugin.json) |
 | Agent Plugins | [Standard manifest](plugin.json) |
+| Copilot, Devin, Kimi | [Copilot](.copilot-plugin/plugin.json), [Devin](.devin-plugin/plugin.json), [Kimi](.kimi-plugin/plugin.json) |
+| Gemini CLI, Muse | [Gemini](gemini-extension.json), [Muse](.muse-plugin/plugin.json), [marketplace](.muse-plugin/marketplace.json) |
+| Hermes, OpenCode, Pi | [Hermes](.hermes-plugin/INSTALL.md), [OpenCode](.opencode/INSTALL.md), [Pi](.pi/extensions/INSTALL.md) |
+
+The doctor command checks package files. Confirm discovery in your installed host
+before using a real book. CI measures workspace function coverage on Linux x64
+and requires more than 85%.
 
 In Claude Code, add the marketplace and install the plugin:
 
@@ -93,7 +118,7 @@ In Claude Code, add the marketplace and install the plugin:
 
 Use `/revayat-novel:translate-book` to start, `/revayat-novel:revayat-novel-resume`
 to resume, and `/revayat-novel:revayat-novel-qa` to check a candidate. The bundle
-also includes [`persian`, `great-russian`, and `humanizer` v4.0.0](skills/README.md).
+also includes [`persian`, `great-russian`, and `humanizer` v5.0.2](skills/README.md).
 Pick the editorial skill by the language you are writing; book output is Persian.
 
 ## Vazirmatn font
@@ -196,7 +221,7 @@ The book representation follows the layout-preservation idea in [BabelDOC](https
 
 ## Releases and tags
 
-When we push a new annotated tag such as `v3.0.0`, the live Version badge updates automatically from [Git tags](https://github.com/KiaroSama/Revayat-Novel-Skill/tags). Download packages from [GitHub Releases](https://github.com/KiaroSama/Revayat-Novel-Skill/releases).
+When we push a new annotated tag such as `3.5`, the live Version badge updates automatically from [Git tags](https://github.com/KiaroSama/Revayat-Novel-Skill/tags). Download packages from [GitHub Releases](https://github.com/KiaroSama/Revayat-Novel-Skill/releases).
 
 The release workflow signs binaries in the protected `revayat-novel-signing` GitHub Actions environment. The [signature verification instructions](docs/signing/README.md) cover Windows Authenticode, Linux Ed25519, `SHA256SUMS.txt` checksums, and the GitHub build provenance attestation.
 

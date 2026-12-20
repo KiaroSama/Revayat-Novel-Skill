@@ -1,6 +1,6 @@
 # Installing Revayat Novel
 
-Revayat Novel v3.0.0 ships a single native Rust CLI (`revayat-novel`) with a built-in recoverable installer (`crates/revayat-installer`). You do not need Python, pip, PowerShell scripts, or Bash wrappers.
+Revayat Novel 3.5 ships a single native Rust CLI (`revayat-novel`) with a built-in recoverable installer (`crates/revayat-installer`). You do not need Python, pip, PowerShell scripts, or Bash wrappers.
 
 ## Install into an agent
 

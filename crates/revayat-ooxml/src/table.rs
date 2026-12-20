@@ -15,14 +15,17 @@ impl Intake<'_> {
         let mut rows: Vec<TableRow> = Vec::new();
         let mut active: BTreeMap<u32, (usize, usize, u32)> = BTreeMap::new();
         for row in n.children().filter(|c| c.has_tag_name((W, "tr"))) {
+            let (grid_before, grid_after) = row_offsets(row)?;
             let mut output = TableRow {
                 header: child(row, W, "trPr")
                     .and_then(|p| child(p, W, "tblHeader"))
                     .is_some_and(on),
                 cells: Vec::new(),
+                grid_before,
+                grid_after,
             };
             let mut next = BTreeMap::new();
-            let mut col = 0_u32;
+            let mut col = grid_before;
             for cell in row.children().filter(|c| c.has_tag_name((W, "tc"))) {
                 let prop = child(cell, W, "tcPr");
                 let span = prop
@@ -66,6 +69,11 @@ impl Intake<'_> {
                     row_span: None,
                 });
             }
+            if col.saturating_add(grid_after) > 256 {
+                return Err(OoxmlError::Limit(
+                    "table columns including grid offsets".into(),
+                ));
+            }
             rows.push(output);
             active = next;
         }
@@ -74,4 +82,14 @@ impl Intake<'_> {
             rows,
         })
     }
+}
+
+pub(crate) fn row_offsets(row: Node<'_, '_>) -> Result<(u32, u32), OoxmlError> {
+    let props = child(row, W, "trPr");
+    let offset = |name| {
+        props
+            .and_then(|p| child(p, W, name))
+            .map_or(Ok(0), |grid| measure(grid, "val"))
+    };
+    Ok((offset("gridBefore")?, offset("gridAfter")?))
 }

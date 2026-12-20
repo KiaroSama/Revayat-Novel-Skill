@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.5.0
+
+- Add CPU-only and GPU-assisted scan and render processing. Compare the embedded artwork with an original PNG using `doctor --verify-logo`.
+- Bind PDF page jobs to the source, rendered previews and visual evidence. Track physical pages and reviewed OCR selections.
+- Preserve literal spans, protect web notes, check document text and image order, and reject incomplete installer payloads.
+- Require review coverage for publication, support interrupted editorial writes and check glossary terms against book content.
+- Add host packages and standalone guides. Update the Persian and Humanizer skills, Rust 1.100.1 and the Hayro PDF adapter.
+
 ## [3.0.0] - 2026-11-25
 
 - Replaced the script-based runtime with one native `revayat-novel` binary for 64-bit Windows and Linux (x64 and arm64), built with Rust 1.100.0. The CLI handles intake, Word output, Persian lint, evaluation, and recoverable installation. OCR and Word rendering still use optional local tools.

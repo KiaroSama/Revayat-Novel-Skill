@@ -16,6 +16,7 @@ pub struct SourceUnit {
     pub kind: PublishedKind,
     pub chapter: Option<String>,
     pub text: String,
+    pub translator_note: bool,
 }
 
 impl SourceUnit {
@@ -44,6 +45,7 @@ pub(crate) fn block_unit(
         },
         chapter: chapter.map(str::to_owned),
         text: runs_markup(block.runs()),
+        translator_note: false,
     })
 }
 
@@ -56,6 +58,7 @@ pub(crate) fn runs_markup(runs: &[TextRun]) -> String {
                     text: run.text.clone(),
                     bold: run.bold,
                     italic: run.italic,
+                    verbatim: run.verbatim,
                     ..Default::default()
                 };
                 let note = run.footnote_ref.as_ref().map(|id| InlineSpan {
@@ -86,6 +89,7 @@ pub(crate) fn source_units(book: &BookDocument) -> Result<Vec<SourceUnit>, Pipel
         kind: PublishedKind::Title,
         chapter: None,
         text: revayat_core::escape_markup(&book.title),
+        translator_note: false,
     }];
     for chapter in &book.chapters {
         units.push(SourceUnit {
@@ -93,6 +97,7 @@ pub(crate) fn source_units(book: &BookDocument) -> Result<Vec<SourceUnit>, Pipel
             kind: PublishedKind::ChapterTitle,
             chapter: Some(chapter.id.clone()),
             text: revayat_core::escape_markup(&chapter.title),
+            translator_note: false,
         });
         walk(&chapter.blocks, &mut |block| {
             units.extend(block_unit(block, Some(&chapter.id), false))
@@ -100,7 +105,10 @@ pub(crate) fn source_units(book: &BookDocument) -> Result<Vec<SourceUnit>, Pipel
     }
     for note in &book.footnotes {
         walk(&note.blocks, &mut |block| {
-            units.extend(block_unit(block, note.origin_chapter.as_deref(), true))
+            if let Some(mut unit) = block_unit(block, note.origin_chapter.as_deref(), true) {
+                unit.translator_note = note.origin == revayat_core::FootnoteOrigin::Translator;
+                units.push(unit);
+            }
         });
     }
     let mut seen = BTreeSet::new();
@@ -231,6 +239,7 @@ pub(crate) fn target_runs(
         run.text = span.text;
         run.bold = span.bold;
         run.italic = span.italic;
+        run.verbatim = span.verbatim;
         run.footnote_ref = span.footnote;
         run
     };

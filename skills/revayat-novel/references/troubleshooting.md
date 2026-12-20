@@ -150,30 +150,11 @@ source.
 
 For page runs, use the manifest’s verified source identity. An unrelated PDF cannot establish page acceptance.
 
-## `render-qa` or `doc-qa` reported a code on a page
+## Render or delivery checks refused
 
-These come from the one source page laid out on its own (`render-qa`) or from a
-page of the assembled book (`doc-qa check`). Both measure geometry against what
-`book.json` says belongs there.
+For one PDF source page, use `revayat-novel pages render <work> <page>` after creating its DOCX preview. A mismatched aspect ratio or unexpected blank page needs a new preview or source check. Inspect both rendered sides for text clipping, unreadable lettering, bad joins, and placement errors.
 
-| Code | What it means | What to do |
-| --- | --- | --- |
-| `text-missing` | a block that belongs on this page is not on the rendered page | re-translate that page; if it recurs, the block has no Persian yet |
-| `text-duplicated` | a block appears more than once on one page | a worksheet reply was pasted twice; re-run that page |
-| `text-clipped` | text runs off the edge of the paper | a long unbreakable run - usually a URL or a Latin name; check that paragraph |
-| `text-overflow` | text is on the page but outside the body area | a style lost its indents; re-build |
-| `text-image-overlap` | text is printed on top of a picture | re-build; if it recurs the illustration is wider than the text block |
-| `blank-region` | a hole in the body area, or nothing on the page at all | the build failed partway, or a plate pushed a page empty; re-build and look |
-| `image-missing` / `image-extra` | the page carries fewer or more illustrations than it owns | re-extract, then re-build |
-| `image-reordered` | the right pictures in the wrong order - a caption now sits under the wrong plate | re-build from `book.json` |
-| `image-aspect` | an illustration's shape is not the book's | the picture was resized; re-extract |
-| `preview-empty` | the page's preview rendered no pages at all | the renderer produced nothing; check `doctor` under `optional_tools.render` |
-| `font-unverified` (warning) | the render reported no font names, so which face was used was not checked | nothing to fix; it describes the renderer, not the book |
-| `font-fallback` (warning) | the page asked for one face and was set in another | check the bundled Vazirmatn parts and the font selected by the renderer |
-
-`font-unverified` and `font-fallback` are the two codes that describe **the
-machine that rendered**, not the book, so neither decides the verdict - see
-the findings reported by `revayat-novel doc-qa check`.
+For the assembled book, compare the actual Word or LibreOffice render with the expected layout, then record the visual stages as described in [review evidence and delivery](review-contracts.md). `doc-qa check --work` refuses when the current DOCX or any reviewed page differs from its recorded digest.
 
 ## Optional tools are installed but not detected
 
@@ -183,39 +164,13 @@ Run `revayat-novel doctor --json` from the same environment as the book command.
 
 Treat archive, image, page, and render limits as containment checks. Check source identity, dimensions and counts, and whether the archive is malformed. Obtain a valid source or agree on preserving the book as smaller source volumes. Never overwrite the original, shrink images silently, or accept a partial book as complete.
 
-## A command refused to write: `locked`, `lost-update`, `invalid-book`, `write-failed`
+## A book write or approval was refused
 
-Book writes, review recording and fluency application share one transaction.
-Validation refusals occur before commit. I/O failures can leave a recoverable
-partial write; inspect the journal and result before deciding what changed.
+Wait for any live lock owner to finish. The OS releases the lock if its owner exits. Leave the diagnostic lock file in place. If the book changed after the command read it, review the newer version before retrying.
 
-| Refusal | What happened | What to do |
-| --- | --- | --- |
-| `locked` | another command owns the OS lock | retry after it finishes. The OS releases a crashed process's lock; file age is irrelevant |
-| `lost-update` | the book changed between this command reading it and writing it, so the decision it made may no longer hold | run it again. Nothing was discarded - refusing is how the other writer's work survives |
-| `invalid-book` | the change would leave the book invalid: a duplicate id, or a footnote edge that does not resolve | the detail names the unit. A `[[fn:…]]` naming a note the book does not define is the usual cause |
-| `write-failed` | journal, side file, book replacement or cleanup failed | files may have changed. Preserve `book.json.journal.json` and recover before relying on approval |
-| `review-changed` / `sidecar-changed` | proposal evidence changed after it was read | the competing evidence is retained; inspect it and run against the current proposal |
-| `unresolved-sidecar` / `unresolved-journal` | a file matches neither recorded state | preserve the independent edit and journal; choose a state from evidence before recovery |
-| `invalid-journal` / `unsupported-journal` | recovery cannot validate the journal | keep the evidence; never substitute an empty successful transaction |
+A refused validation leaves the book unchanged. An interrupted I/O operation can leave recovery evidence alongside a committed book. Preserve `chunks/merge-revisions.json` or `fluency/apply-pending.json` where present and rerun the same merge or fluency application. A conflict means the live book or proposal differs from the recorded states. Keep the competing edits and resolve the conflict before applying later changes.
 
-A journal is recovered under the same OS lock as a normal write. Absolute paths
-stay rooted in the book's work directory. Recovery checks every side file before
-changing any; interrupted recovery is resumable. Side-only transactions have an
-explicit commit marker because their book digest stays unchanged.
-
-The diagnostic `.lock` file persists after release: do not delete it. All
-cooperating project writers use its OS lock. Snapshot checks detect many external
-writes, but an external program ignoring the lock can still write in the interval
-between a check and replacement; this is not filesystem compare-and-swap.
-
-For an interrupted write, preserve the journal and staging files. Retry a supported native operation only once the lock owner has exited. If the installed binary refuses recovery, leave the evidence intact and report the work directory and reason. Do not invoke private writer internals.
-
-## `qa check` says `semantic-unverified` or `semantic-rejected`
-
-`semantic-unverified` means required meaning or fluency confirmation is absent. `semantic-rejected` means the evidence does not apply to the current revision or still has a refusal. Record the complete bound replies again through `revayat-novel meaning` and `revayat-novel fluency`, following [review-contracts.md](review-contracts.md). Never copy an old approval to a changed book.
-
-If publication is pending, add the translated title, author, or other missing prose through supported locked operations. Run `revayat-novel falint fix` before the review. Any edit after approval needs fresh evidence before delivery.
+`qa check` reports `incomplete-signoff` while a required stage is pending or rejected. Use [review evidence and delivery](review-contracts.md) to identify and record the missing stage. Run final typography before approvals and renew affected evidence after an edit.
 
 ## CLI execution logs
 

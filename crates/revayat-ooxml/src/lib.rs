@@ -3,6 +3,7 @@
 mod docqa;
 mod error;
 mod fonts;
+mod lists;
 mod media;
 mod opc;
 mod reader;

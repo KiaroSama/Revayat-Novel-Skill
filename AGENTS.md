@@ -8,7 +8,7 @@ Use [CONTEXT.md](CONTEXT.md) for domain terms and the
 
 ## Find the owner
 
-The Rust `1.100.0` workspace in `crates/` builds one `revayat-novel` binary.
+The Rust `1.100.1` workspace in `crates/` builds one `revayat-novel` binary.
 Stage it at `bin/revayat-novel.exe` on Windows or `bin/revayat-novel` on Linux.
 The [installation guide](README.md#installation) gives the native build and
 installer commands. `rust-toolchain.toml` and `Cargo.lock` pin the build.
@@ -24,11 +24,11 @@ installer commands. `rust-toolchain.toml` and `Cargo.lock` pin the build.
 | `revayat-installer` | Target selection, status, atomic installation, and recovery |
 | `revayat-eval` | Scoring and adjudication of recorded translation controls |
 
-The five plugin formats are Claude Code, Codex, Cursor, Antigravity, and Agent
-Plugins. Keep all five manifests at the same release version. Keep each YAML
+The original plugin formats are Claude Code, Codex, Cursor, Antigravity, and Agent
+Plugins. Keep all manifests at the same release version. Keep each YAML
 front matter field on one physical line in all four bundled `SKILL.md` files.
 [skills/README.md](skills/README.md) owns writing-skill versions and licenses,
-including `humanizer` v4.0.0 and the Vazirmatn v33.003 asset pack.
+including `humanizer` v5.0.2 and the Vazirmatn v33.003 asset pack.
 
 ## Rules that protect a book
 

@@ -17,6 +17,7 @@ pub enum EditorialStatus {
     Pending,
     Accepted,
     ChangesRequested,
+    Refused,
     Applied,
     Stale,
 }
@@ -36,6 +37,39 @@ pub struct EditorialManifest {
     pub request: String,
     pub units: Vec<EditorialUnit>,
     pub locked_terms: Vec<String>,
+    pub sheets: Vec<EditorialSheet>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EditorialSheet {
+    pub request: String,
+    pub units: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewClaims {
+    pub request: String,
+    pub sheets: Vec<String>,
+    pub reviewed: BTreeSet<String>,
+}
+
+impl ReviewClaims {
+    fn validate(&self, manifest: &EditorialManifest) -> Result<(), PipelineError> {
+        if self.request != manifest.request
+            || self
+                .sheets
+                .iter()
+                .ne(manifest.sheets.iter().map(|sheet| &sheet.request))
+            || self.reviewed != manifest.units.iter().map(|unit| unit.id.clone()).collect()
+        {
+            return Err(PipelineError::Workflow(
+                "review must identify every current sheet and reviewed unit".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,7 +82,8 @@ pub struct FluencyEdit {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FluencyRecord {
-    request: String,
+    claims: ReviewClaims,
+    meaning_sha256: String,
     edits: Vec<FluencyEdit>,
     applied_revision: Option<String>,
 }
@@ -56,9 +91,9 @@ struct FluencyRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MeaningRecord {
-    request: String,
+    claims: ReviewClaims,
     findings: Vec<Finding>,
-    reviewed: BTreeSet<String>,
+    repairs: revayat_core::RepairLedger,
 }
 
 fn book_path(work: &Path) -> PathBuf {
@@ -72,19 +107,23 @@ fn reply_path(work: &Path, stage: &str) -> PathBuf {
 }
 
 pub(crate) fn original_units(work: &Path) -> Result<BTreeMap<String, String>, PipelineError> {
-    let from_chunks = storage::read_json::<chunk::WorksheetManifest>(
-        &work.join(chunk::CHUNKS_DIR).join(chunk::MANIFEST_FILENAME),
-    );
-    let sheets = match from_chunks {
-        Ok(manifest) => manifest.sheets,
-        Err(PipelineError::Missing(_)) => match storage::read_json::<pages::PagePlan>(
-            &work.join("pages").join(chunk::MANIFEST_FILENAME),
-        ) {
-            Ok(plan) => plan.jobs.into_iter().map(|job| job.sheet).collect(),
+    let book = load_book(book_path(work))?;
+    let chunks = work.join(chunk::CHUNKS_DIR);
+    let path = chunks.join(chunk::MANIFEST_FILENAME);
+    let sheets = match path
+        .try_exists()
+        .map_err(|error| crate::error::io_error("check", &path, error))?
+    {
+        true => chunk::load_original(&book, &chunks)?.sheets,
+        false => match pages::load_plan(work, &book) {
+            Ok(plan) => plan
+                .jobs
+                .into_iter()
+                .flat_map(|job| std::iter::once(job.sheet).chain(job.additional_sheets))
+                .collect(),
             Err(PipelineError::Missing(_)) => return Ok(BTreeMap::new()),
             Err(error) => return Err(error),
         },
-        Err(error) => return Err(error),
     };
     let mut groups = BTreeMap::<String, Vec<(usize, String)>>::new();
     for unit in sheets.into_iter().flat_map(|sheet| sheet.units) {
@@ -107,6 +146,65 @@ pub(crate) fn original_units(work: &Path) -> Result<BTreeMap<String, String>, Pi
         .collect())
 }
 
+pub fn glossary_review(
+    work: &Path,
+    glossary: &revayat_persian::glossary::Glossary,
+) -> Result<Vec<String>, PipelineError> {
+    use revayat_persian::glossary::{self, MentionBlock, Translation};
+
+    let originals = original_units(work)?;
+    if originals.is_empty() {
+        return Err(PipelineError::Workflow(
+            "glossary review requires original worksheets".into(),
+        ));
+    }
+    let units = source_units(&load_book(book_path(work))?)?;
+    let current = units
+        .iter()
+        .map(|unit| (unit.id.as_str(), unit))
+        .collect::<BTreeMap<_, _>>();
+    let paired = originals
+        .iter()
+        .map(|(id, source)| {
+            let unit = current
+                .get(id.as_str())
+                .ok_or_else(|| PipelineError::Workflow(format!("missing translated unit {id}")))?;
+            Ok(Translation {
+                id,
+                source,
+                target: &unit.text,
+            })
+        })
+        .collect::<Result<Vec<_>, PipelineError>>()?;
+    let mut problems = glossary::voice_problems(glossary);
+    let findings = glossary::check(glossary, paired)
+        .map_err(|error| PipelineError::Workflow(error.to_string()))?;
+    problems.extend(findings.into_iter().map(|finding| {
+        format!(
+            "{}: missing locked rendering {} ({})",
+            finding.block, finding.expected, finding.entry
+        )
+    }));
+    let mut planned = units
+        .iter()
+        .map(|unit| MentionBlock {
+            id: unit.id.clone(),
+            chapter: unit.chapter.clone().unwrap_or_default(),
+            target: unit.text.clone(),
+        })
+        .collect::<Vec<_>>();
+    glossary::enforce_first_mentions(glossary, &mut planned)
+        .map_err(|error| PipelineError::Workflow(error.to_string()))?;
+    problems.extend(
+        units
+            .iter()
+            .zip(planned)
+            .filter(|(unit, placement)| unit.text != placement.target)
+            .map(|(unit, _)| format!("{}: locked term introduction differs from policy", unit.id)),
+    );
+    Ok(problems)
+}
+
 fn generate(
     work: &Path,
     book: &BookDocument,
@@ -121,13 +219,31 @@ fn generate(
     };
     let units = source_units(book)?
         .into_iter()
-        .filter(|unit| unit.eligible())
-        .map(|unit| EditorialUnit {
-            source: originals.get(&unit.id).cloned(),
-            id: unit.id,
-            target: unit.text,
+        .filter(|unit| unit.eligible() || originals.contains_key(&unit.id))
+        .map(|unit| {
+            let source = originals.get(&unit.id).cloned();
+            if stage == "meaning" && source.is_none() && !unit.translator_note {
+                return Err(PipelineError::Workflow(format!(
+                    "missing original for {}",
+                    unit.id
+                )));
+            }
+            Ok(EditorialUnit {
+                source,
+                id: unit.id,
+                target: unit.text,
+            })
         })
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>, PipelineError>>()?;
+    if stage == "meaning"
+        && originals
+            .keys()
+            .any(|id| !units.iter().any(|unit| &unit.id == id))
+    {
+        return Err(PipelineError::Workflow(
+            "a source unit is missing from the book".into(),
+        ));
+    }
     let locked_terms = terms
         .iter()
         .map(|term| term.trim())
@@ -137,7 +253,7 @@ fn generate(
         .map(str::to_owned)
         .collect::<Vec<_>>();
     let request = format!(
-        "editorial1:{}",
+        "editorial2:{}",
         sha256_bytes(&serde_json::to_vec(&(
             stage,
             &revision,
@@ -145,11 +261,25 @@ fn generate(
             &locked_terms
         ))?)
     );
+    let sheets = units
+        .chunks(20)
+        .enumerate()
+        .map(|(index, units)| {
+            Ok(EditorialSheet {
+                request: format!(
+                    "review1:{}",
+                    sha256_bytes(&serde_json::to_vec(&(&request, index, units))?)
+                ),
+                units: units.iter().map(|unit| unit.id.clone()).collect(),
+            })
+        })
+        .collect::<Result<Vec<_>, PipelineError>>()?;
     Ok(EditorialManifest {
         revision,
         request,
         units,
         locked_terms,
+        sheets,
     })
 }
 
@@ -162,15 +292,42 @@ fn sheets_for(
     storage::create_dir(&work.join(stage))?;
     let _lock = revayat_core::BookLock::acquire(&path)?;
     let manifest = generate(work, &load_book(book_path(work))?, stage, terms)?;
-    // The complete request remains a single typed file; the numbered files are review-sized views.
-    for (i, units) in manifest.units.chunks(20).enumerate() {
+    for (i, (sheet, units)) in manifest
+        .sheets
+        .iter()
+        .zip(manifest.units.chunks(20))
+        .enumerate()
+    {
         storage::write_json(
             &work.join(stage).join(format!("sheet-{:04}.json", i + 1)),
-            &(&manifest.request, units, &manifest.locked_terms),
+            &(sheet, units, &manifest.locked_terms),
         )?;
     }
     storage::write_json(&path, &manifest)?;
     Ok(manifest)
+}
+
+fn write_review<T: Serialize + PartialEq + serde::de::DeserializeOwned>(
+    path: &Path,
+    review: &T,
+) -> Result<(), PipelineError> {
+    match storage::read(path) {
+        Ok(bytes) => {
+            if serde_json::from_slice::<T>(&bytes)
+                .as_ref()
+                .is_ok_and(|old| old == review)
+            {
+                return Ok(());
+            }
+            let archive = path.with_file_name(format!("review-{}.json", sha256_bytes(&bytes)));
+            if !archive.exists() {
+                storage::write(&archive, &bytes)?;
+            }
+        }
+        Err(PipelineError::Missing(_)) => {}
+        Err(error) => return Err(error),
+    }
+    storage::write_json(path, review)
 }
 
 fn current(
@@ -233,6 +390,19 @@ pub mod fluency {
     use super::*;
     const STAGE: &str = "fluency";
 
+    #[derive(Debug, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PendingApplication {
+        before: String,
+        after: String,
+        proposal: FluencyRecord,
+        report: merge::MergeReport,
+    }
+
+    fn journal(work: &Path) -> PathBuf {
+        work.join(STAGE).join("apply-pending.json")
+    }
+
     pub fn sheets(
         work: &Path,
         locked_terms: &[String],
@@ -242,24 +412,34 @@ pub mod fluency {
 
     pub fn record(
         work: &Path,
-        request: &str,
+        claims: ReviewClaims,
         edits: Vec<FluencyEdit>,
     ) -> Result<EditorialStatus, PipelineError> {
         let _lock = revayat_core::BookLock::acquire(manifest_path(work, STAGE))?;
-        let manifest = current(work, &load_book(book_path(work))?, STAGE)?;
-        if manifest.request != request {
-            return Err(PipelineError::Stale(manifest_path(work, STAGE)));
+        let _book_lock = revayat_core::BookLock::acquire(book_path(work))?;
+        if journal(work)
+            .try_exists()
+            .map_err(|error| crate::error::io_error("check", &journal(work), error))?
+        {
+            return Err(PipelineError::Workflow(
+                "resume the pending fluency application first".into(),
+            ));
         }
+        let book = load_book(book_path(work))?;
+        let manifest = current(work, &book, STAGE)?;
+        claims.validate(&manifest)?;
         edits_for(&manifest, &edits)?;
+        let meaning_sha256 = meaning::approval(work, &book)?;
         let result = if edits.is_empty() {
             EditorialStatus::Accepted
         } else {
             EditorialStatus::ChangesRequested
         };
-        storage::write_json(
+        write_review(
             &reply_path(work, STAGE),
             &FluencyRecord {
-                request: request.into(),
+                claims,
+                meaning_sha256,
                 edits,
                 applied_revision: None,
             },
@@ -270,40 +450,94 @@ pub mod fluency {
     pub fn apply(work: &Path) -> Result<merge::MergeReport, PipelineError> {
         let _lock = revayat_core::BookLock::acquire(manifest_path(work, STAGE))?;
         let path = reply_path(work, STAGE);
-        let mut record: FluencyRecord = storage::read_json(&path)?;
-        if record.applied_revision.is_some() || record.edits.is_empty() {
-            return Err(PipelineError::Workflow("no unapplied fluency edits".into()));
-        }
-        let (report, revision) = storage::edit_book(&book_path(work), |book| {
+        let journal = journal(work);
+        let pending = storage::edit_book(&book_path(work), |book| {
+            let record: FluencyRecord = storage::read_json(&path)?;
+            let before = published_digest(book)?;
+            match storage::read_json::<PendingApplication>(&journal) {
+                Ok(pending) => {
+                    let mut applied = pending.proposal.clone();
+                    applied.applied_revision = Some(pending.after.clone());
+                    if before == pending.after && (record == pending.proposal || record == applied)
+                    {
+                        return Ok(pending);
+                    }
+                    if before != pending.before || record != pending.proposal {
+                        return Err(PipelineError::Stale(journal.clone()));
+                    }
+                }
+                Err(PipelineError::Missing(_)) => {}
+                Err(error) => return Err(error),
+            }
+            if record.applied_revision.is_some() || record.edits.is_empty() {
+                return Err(PipelineError::Workflow("no unapplied fluency edits".into()));
+            }
             let manifest = current(work, book, STAGE)?;
-            if manifest.request != record.request {
+            record.claims.validate(&manifest)?;
+            if meaning::approval(work, book)? != record.meaning_sha256 {
                 return Err(PipelineError::Stale(path.clone()));
             }
             let report = merge::apply_units(book, &edits_for(&manifest, &record.edits)?)?;
-            Ok((report, published_digest(book)?))
+            let after = published_digest(book)?;
+            if before == after {
+                return Err(PipelineError::Workflow(
+                    "fluency edits made no change".into(),
+                ));
+            }
+            let pending = PendingApplication {
+                before,
+                after,
+                proposal: record,
+                report,
+            };
+            storage::write_json(&journal, &pending)?;
+            Ok(pending)
         })?;
-        record.applied_revision = Some(revision);
-        storage::write_json(&path, &record)?;
-        Ok(report)
+        let mut applied = pending.proposal.clone();
+        applied.applied_revision = Some(pending.after);
+        let live: FluencyRecord = storage::read_json(&path)?;
+        if live != applied && live != pending.proposal {
+            return Err(PipelineError::Stale(path));
+        }
+        write_review(&path, &applied)?;
+        std::fs::remove_file(&journal)
+            .map_err(|error| crate::error::io_error("remove", &journal, error))?;
+        Ok(pending.report)
     }
 
     pub fn status(work: &Path) -> Result<EditorialStatus, PipelineError> {
+        status_for(work, &load_book(book_path(work))?)
+    }
+
+    pub(crate) fn status_for(
+        work: &Path,
+        book: &BookDocument,
+    ) -> Result<EditorialStatus, PipelineError> {
+        if journal(work)
+            .try_exists()
+            .map_err(|error| crate::error::io_error("check", &journal(work), error))?
+        {
+            return Ok(EditorialStatus::Pending);
+        }
         let path = reply_path(work, STAGE);
         let record: FluencyRecord = match storage::read_json(&path) {
             Ok(record) => record,
             Err(PipelineError::Missing(_)) => return Ok(EditorialStatus::Pending),
             Err(error) => return Err(error),
         };
-        let book = load_book(book_path(work))?;
         if let Some(revision) = record.applied_revision {
-            return Ok(if published_digest(&book)? == revision {
+            return Ok(if published_digest(book)? == revision {
                 EditorialStatus::Applied
             } else {
                 EditorialStatus::Stale
             });
         }
-        match current(work, &book, STAGE) {
-            Ok(manifest) if manifest.request == record.request => {
+        match current(work, book, STAGE) {
+            Ok(manifest) if manifest.request == record.claims.request => {
+                record.claims.validate(&manifest)?;
+                if meaning::approval(work, book)? != record.meaning_sha256 {
+                    return Ok(EditorialStatus::Stale);
+                }
                 edits_for(&manifest, &record.edits)?;
                 Ok(if record.edits.is_empty() {
                     EditorialStatus::Accepted
@@ -327,22 +561,62 @@ pub mod meaning {
 
     pub fn record(
         work: &Path,
-        request: &str,
+        claims: ReviewClaims,
         findings: Vec<Finding>,
-        reviewed: BTreeSet<String>,
     ) -> Result<EditorialStatus, PipelineError> {
         let _lock = revayat_core::BookLock::acquire(manifest_path(work, STAGE))?;
-        let manifest = current(work, &load_book(book_path(work))?, STAGE)?;
-        if manifest.request != request {
-            return Err(PipelineError::Stale(manifest_path(work, STAGE)));
-        }
-        let record = MeaningRecord {
-            request: request.into(),
-            findings,
-            reviewed,
+        let _book_lock = revayat_core::BookLock::acquire(book_path(work))?;
+        let book = load_book(book_path(work))?;
+        let manifest = current(work, &book, STAGE)?;
+        let path = reply_path(work, STAGE);
+        let mut repairs = match storage::read_json::<MeaningRecord>(&path) {
+            Ok(previous) if previous.claims == claims && previous.findings == findings => {
+                return checked(&manifest, &previous);
+            }
+            Ok(previous) => previous.repairs,
+            Err(PipelineError::Missing(_)) => Default::default(),
+            Err(error) => return Err(error),
         };
+        let mut record = MeaningRecord {
+            claims,
+            findings,
+            repairs: Default::default(),
+        };
+        checked(&manifest, &record)?;
+        let event = sha256_bytes(&serde_json::to_vec(&(&record.claims, &record.findings))?);
+        let mut arguments = BTreeMap::<(&str, &str), Vec<&str>>::new();
+        for finding in record
+            .findings
+            .iter()
+            .filter(|finding| finding.severity == Severity::Error)
+        {
+            arguments
+                .entry((&finding.unit, &finding.code))
+                .or_default()
+                .push(&finding.detail);
+        }
+        let mut seen = BTreeSet::new();
+        for ((id, code), arguments) in arguments {
+            let unit = manifest
+                .units
+                .iter()
+                .find(|unit| unit.id == id)
+                .ok_or_else(|| PipelineError::Workflow(format!("unknown meaning unit {id}")))?;
+            let key = serde_json::to_string(&(id, code))?;
+            let source = serde_json::to_string(&(&book.source_sha256, id, &unit.source))?;
+            let _ = repairs.record_attempt(
+                &key,
+                &source,
+                &unit.target,
+                &arguments.join("\n\n"),
+                &event,
+            );
+            seen.insert(key);
+        }
+        repairs.close_absent(&seen);
+        record.repairs = repairs;
         let verdict = checked(&manifest, &record)?;
-        storage::write_json(&reply_path(work, STAGE), &record)?;
+        write_review(&path, &record)?;
         Ok(verdict)
     }
 
@@ -350,20 +624,18 @@ pub mod meaning {
         manifest: &EditorialManifest,
         record: &MeaningRecord,
     ) -> Result<EditorialStatus, PipelineError> {
-        let expected: BTreeSet<_> = manifest.units.iter().map(|unit| &unit.id).collect();
-        if manifest.units.iter().any(|unit| unit.source.is_none()) {
-            return Err(PipelineError::Workflow(
-                "meaning review requires the original source worksheets".into(),
-            ));
-        }
-        if record.reviewed.iter().ne(expected)
-            || record.findings.iter().any(|finding| {
-                !record.reviewed.contains(&finding.unit) || finding.detail.trim().is_empty()
-            })
-        {
+        record.claims.validate(manifest)?;
+        if record.findings.iter().any(|finding| {
+            !record.claims.reviewed.contains(&finding.unit)
+                || finding.code.trim().is_empty()
+                || finding.detail.trim().is_empty()
+        }) {
             return Err(PipelineError::Workflow(
                 "meaning review must account for each current unit".into(),
             ));
+        }
+        if !record.repairs.blocked().is_empty() {
+            return Ok(EditorialStatus::Refused);
         }
         Ok(
             if record
@@ -379,15 +651,30 @@ pub mod meaning {
     }
 
     pub fn status(work: &Path) -> Result<EditorialStatus, PipelineError> {
+        let book = load_book(book_path(work))?;
         let record: MeaningRecord = match storage::read_json(&reply_path(work, STAGE)) {
             Ok(record) => record,
             Err(PipelineError::Missing(_)) => return Ok(EditorialStatus::Pending),
             Err(error) => return Err(error),
         };
-        match current(work, &load_book(book_path(work))?, STAGE) {
-            Ok(manifest) if manifest.request == record.request => checked(&manifest, &record),
+        match current(work, &book, STAGE) {
+            Ok(manifest) if manifest.request == record.claims.request => {
+                checked(&manifest, &record)
+            }
             Ok(_) | Err(PipelineError::Stale(_)) => Ok(EditorialStatus::Stale),
             Err(error) => Err(error),
         }
+    }
+
+    pub(crate) fn approval(work: &Path, book: &BookDocument) -> Result<String, PipelineError> {
+        let path = reply_path(work, STAGE);
+        let bytes = storage::read(&path)?;
+        let record = serde_json::from_slice(&bytes)?;
+        if checked(&current(work, book, STAGE)?, &record)? != EditorialStatus::Accepted {
+            return Err(PipelineError::Workflow(
+                "meaning review has unresolved findings".into(),
+            ));
+        }
+        Ok(sha256_bytes(&bytes))
     }
 }

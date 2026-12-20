@@ -1,4 +1,6 @@
-use revayat_core::{Block, TableCell, TableRow, TextRun};
+use std::collections::{BTreeMap, HashSet};
+
+use revayat_core::{Block, ListLabel, ListStyle, TableCell, TableRow, TextRun};
 use scraper::{ElementRef, Node};
 
 use crate::{IngestError, assets::paragraph};
@@ -43,13 +45,13 @@ pub(crate) fn is_note_ref(element: ElementRef<'_>) -> bool {
 fn excluded(element: ElementRef<'_>, web: bool) -> bool {
     if matches!(
         element.value().name(),
-        "script" | "style" | "template" | "noscript" | "nav" | "iframe" | "form" | "button" | "svg"
+        "script" | "style" | "template" | "noscript" | "nav" | "form" | "button"
     ) || element.attr("hidden").is_some()
         || element.attr("aria-hidden") == Some("true")
     {
         return true;
     }
-    web && (matches!(element.value().name(), "footer" | "aside")
+    web && ((matches!(element.value().name(), "footer" | "aside") && !is_note(element))
         || element
             .value()
             .classes()
@@ -66,6 +68,55 @@ fn excluded(element: ElementRef<'_>, web: bool) -> bool {
                         | "chapter-nav"
                 )
             }))
+}
+
+pub(crate) fn visible(element: ElementRef<'_>, web: bool) -> bool {
+    !excluded(element, web)
+        && !element
+            .ancestors()
+            .filter_map(ElementRef::wrap)
+            .any(|ancestor| excluded(ancestor, web))
+}
+
+fn html_name(element: ElementRef<'_>) -> &str {
+    element
+        .value()
+        .name()
+        .rsplit(':')
+        .next()
+        .unwrap_or_default()
+}
+
+fn verbatim(name: &str) -> bool {
+    matches!(name, "pre" | "code" | "kbd" | "samp" | "tt")
+}
+
+fn unsupported(name: &str) -> bool {
+    matches!(
+        name,
+        "math" | "svg" | "iframe" | "object" | "embed" | "audio" | "video" | "canvas"
+    )
+}
+
+fn literal_text(element: ElementRef<'_>) -> Result<String, IngestError> {
+    let mut text = String::new();
+    for node in element.descendants().skip(1) {
+        if let Node::Text(value) = node.value() {
+            text.push_str(value);
+        } else if let Some(child) = ElementRef::wrap(node) {
+            let name = html_name(child);
+            if unsupported(name) {
+                return Err(crate::error::invalid(
+                    "HTML",
+                    format!("unsupported {name} in literal"),
+                ));
+            }
+            if name == "br" {
+                text.push('\n');
+            }
+        }
+    }
+    Ok(text)
 }
 
 fn heading(name: &str) -> Option<u8> {
@@ -105,7 +156,25 @@ fn block_container(name: &str) -> bool {
     )
 }
 
+fn block_style(name: &str) -> Option<&'static str> {
+    match name {
+        "blockquote" => Some("Quote"),
+        "caption" | "figcaption" => Some("Caption"),
+        _ => None,
+    }
+}
+
+fn list_number(value: Option<&str>, default: i32) -> Result<i32, IngestError> {
+    value.map_or(Ok(default), |value| {
+        value
+            .trim()
+            .parse()
+            .map_err(|_| crate::error::invalid("HTML", "invalid list ordinal"))
+    })
+}
+
 fn run_style(element: ElementRef<'_>, mut run: TextRun) -> TextRun {
+    run.verbatim |= verbatim(html_name(element));
     match element.value().name() {
         "strong" | "b" => run.bold = true,
         "em" | "i" | "cite" => run.italic = true,
@@ -147,12 +216,29 @@ fn run_style(element: ElementRef<'_>, mut run: TextRun) -> TextRun {
 struct Runs {
     runs: Vec<TextRun>,
     pending_space: bool,
+    anchors: Vec<String>,
+    list: Option<ListStyle>,
+    paragraph_style: Option<&'static str>,
 }
 
 impl Runs {
+    fn mark(&mut self, element: ElementRef<'_>) {
+        if let Some(id) = element.attr("id").filter(|id| !id.is_empty()) {
+            self.anchors.push(id.into());
+        }
+    }
+
     fn text(&mut self, text: &str, style: &TextRun, pre: bool) {
         let mut value = String::new();
-        if pre {
+        if pre || style.verbatim {
+            if self.pending_space && !self.runs.is_empty() && !text.starts_with(char::is_whitespace)
+            {
+                self.runs.push(TextRun {
+                    text: " ".into(),
+                    ..TextRun::default()
+                });
+            }
+            self.pending_space = false;
             value.push_str(text);
         } else {
             for ch in text.chars() {
@@ -185,8 +271,41 @@ struct Dom<'a, F> {
     prefix: &'a str,
     counter: usize,
     web: bool,
-    note_ids: &'a std::collections::HashSet<String>,
+    note_ids: &'a HashSet<String>,
+    anchors: Anchors,
     image: F,
+}
+
+#[derive(Default)]
+pub(crate) struct Anchors(BTreeMap<String, Option<String>>);
+
+impl Anchors {
+    fn attach(&mut self, pending: &mut Runs, id: &str) {
+        for key in pending.anchors.drain(..) {
+            self.0
+                .entry(key)
+                .and_modify(|existing| *existing = None)
+                .or_insert_with(|| Some(id.into()));
+        }
+    }
+
+    pub(crate) fn link(&self, fragment: &str) -> Result<String, IngestError> {
+        match self.0.get(fragment) {
+            Some(Some(id)) => Ok(format!("#{id}")),
+            Some(None) => Err(crate::error::invalid(
+                "HTML link",
+                "ambiguous fragment target",
+            )),
+            None => Err(crate::error::invalid(
+                "HTML link",
+                "fragment target is missing from the extracted chapter",
+            )),
+        }
+    }
+
+    pub(crate) fn contains(&self, fragment: &str) -> bool {
+        self.0.contains_key(fragment)
+    }
 }
 
 impl<F: FnMut(&str, &str, String) -> Result<Option<Block>, IngestError>> Dom<'_, F> {
@@ -196,21 +315,39 @@ impl<F: FnMut(&str, &str, String) -> Result<Option<Block>, IngestError>> Dom<'_,
     }
 
     fn flush(&mut self, out: &mut Vec<Block>, pending: &mut Runs, level: Option<u8>) {
-        let runs = std::mem::take(pending).runs;
-        if runs.iter().all(|run| run.text.trim().is_empty()) {
+        pending.pending_space = false;
+        let runs = std::mem::take(&mut pending.runs);
+        if runs
+            .iter()
+            .all(|run| run.text.trim().is_empty() && !run.verbatim && run.footnote_ref.is_none())
+        {
             return;
         }
         let id = self.id();
+        self.anchors.attach(pending, &id);
         out.push(if let Some(level) = level {
             Block::Heading { id, level, runs }
         } else {
-            paragraph(id, runs)
+            let mut result = paragraph(id, runs);
+            if let Block::Paragraph { style, .. } = &mut result {
+                *style = pending
+                    .list
+                    .map(ListStyle::paragraph_style)
+                    .or_else(|| pending.paragraph_style.map(str::to_owned));
+            }
+            if let Some(list) = &mut pending.list {
+                list.label = ListLabel::Continuation;
+            }
+            result
         });
     }
 
     fn flow(&mut self, root: ElementRef<'_>, depth: usize) -> Result<Vec<Block>, IngestError> {
         let mut out = Vec::new();
-        let mut pending = Runs::default();
+        let mut pending = Runs {
+            paragraph_style: block_style(html_name(root)),
+            ..Runs::default()
+        };
         self.walk(
             root,
             &run_style(root, TextRun::default()),
@@ -279,6 +416,40 @@ impl<F: FnMut(&str, &str, String) -> Result<Option<Block>, IngestError>> Dom<'_,
         if depth > 96 {
             return Err(IngestError::Limit("HTML nesting depth"));
         }
+        pending.mark(root);
+        let ordered = html_name(root) == "ol";
+        let list_level = if ordered || html_name(root) == "ul" {
+            let level = 1 + root
+                .ancestors()
+                .filter_map(ElementRef::wrap)
+                .filter(|&el| matches!(html_name(el), "ol" | "ul"))
+                .count();
+            if level > 9 || ordered && root.attr("type").is_some_and(|kind| kind != "1") {
+                return Err(crate::error::invalid(
+                    "HTML",
+                    "unsupported list depth or numbering type",
+                ));
+            }
+            Some(level as u8)
+        } else {
+            None
+        };
+        let reversed = ordered && root.attr("reversed").is_some();
+        let mut ordinal = if ordered {
+            let default = if reversed {
+                i32::try_from(
+                    root.child_elements()
+                        .filter(|&el| html_name(el) == "li")
+                        .count(),
+                )
+                .map_err(|_| IngestError::Limit("HTML list length"))?
+            } else {
+                1
+            };
+            list_number(root.attr("start"), default)?
+        } else {
+            0
+        };
         for node in root.children() {
             if let Node::Text(txt) = node.value() {
                 pending.text(txt, style, pre);
@@ -287,6 +458,9 @@ impl<F: FnMut(&str, &str, String) -> Result<Option<Block>, IngestError>> Dom<'_,
             let Some(el) = ElementRef::wrap(node) else {
                 continue;
             };
+            if !excluded(el, self.web) && is_note(el) && el.attr("id").is_none() {
+                return Err(crate::error::invalid("HTML", "note body has no ID"));
+            }
             if excluded(el, self.web)
                 || is_note(el)
                 || has_role(el, &["backlink"])
@@ -294,30 +468,91 @@ impl<F: FnMut(&str, &str, String) -> Result<Option<Block>, IngestError>> Dom<'_,
             {
                 continue;
             }
-            let name = el.value().name();
+            let name = html_name(el);
+            if unsupported(name) {
+                return Err(crate::error::invalid(
+                    "HTML",
+                    format!("unsupported {name} content"),
+                ));
+            }
+            if name == "a" && is_note_ref(el) {
+                pending.mark(el);
+                let mut marker = run_style(el, style.clone());
+                marker.text = el.text().collect();
+                pending.runs.push(marker);
+                continue;
+            }
+            if verbatim(name) {
+                if name == "pre" {
+                    self.flush(out, pending, level);
+                }
+                pending.mark(el);
+                let literal = run_style(el, style.clone());
+                pending.text(&literal_text(el)?, &literal, false);
+                if name == "pre" {
+                    self.flush(out, pending, level);
+                }
+                continue;
+            }
             match name {
+                "li" if list_level.is_some() => {
+                    self.flush(out, pending, level);
+                    let label = if ordered {
+                        ordinal = list_number(el.attr("value"), ordinal)?;
+                        let position = ordinal;
+                        ordinal = ordinal
+                            .checked_add(if reversed { -1 } else { 1 })
+                            .ok_or(IngestError::Limit("HTML list ordinal"))?;
+                        ListLabel::Number(position)
+                    } else {
+                        ListLabel::Bullet
+                    };
+                    let previous = pending.list.replace(ListStyle {
+                        level: list_level.unwrap_or(1),
+                        label,
+                    });
+                    self.walk(
+                        el,
+                        &run_style(el, style.clone()),
+                        pending,
+                        out,
+                        depth + 1,
+                        (level, pre),
+                    )?;
+                    self.flush(out, pending, level);
+                    pending.list = previous;
+                }
                 "img" => {
                     let alt = el.attr("alt").unwrap_or("");
                     if let Some(src) = el.attr("src").filter(|s| !s.trim().is_empty()) {
                         let id = self.id();
                         if let Some(image) = (self.image)(src, alt, id)? {
                             self.flush(out, pending, level);
+                            pending.mark(el);
+                            self.anchors.attach(pending, image.id());
                             out.push(image);
                             continue;
                         }
                     }
+                    pending.mark(el);
                     pending.text(alt, style, pre);
                 }
                 "br" => {
+                    pending.mark(el);
                     pending.pending_space = false;
                     pending.text("\n", style, true);
                 }
                 "hr" => {
                     self.flush(out, pending, level);
-                    out.push(Block::SceneBreak { id: self.id() });
+                    let id = self.id();
+                    pending.mark(el);
+                    self.anchors.attach(pending, &id);
+                    out.push(Block::SceneBreak { id });
                 }
                 "table" => {
                     self.flush(out, pending, level);
+                    pending.mark(el);
+                    let first = out.len();
                     for caption in el
                         .child_elements()
                         .filter(|c| c.value().name() == "caption")
@@ -325,9 +560,14 @@ impl<F: FnMut(&str, &str, String) -> Result<Option<Block>, IngestError>> Dom<'_,
                         out.extend(self.flow(caption, depth + 1)?);
                     }
                     out.push(self.table(el, depth + 1)?);
+                    if let Some(id) = first_bookmark(&out[first..]) {
+                        self.anchors.attach(pending, id);
+                    }
                 }
                 name if heading(name).is_some() || block_container(name) => {
                     self.flush(out, pending, level);
+                    let previous_style = pending.paragraph_style;
+                    pending.paragraph_style = block_style(name).or(previous_style);
                     let next_level = heading(name).or(level);
                     self.walk(
                         el,
@@ -338,6 +578,7 @@ impl<F: FnMut(&str, &str, String) -> Result<Option<Block>, IngestError>> Dom<'_,
                         (next_level, pre || name == "pre"),
                     )?;
                     self.flush(out, pending, next_level);
+                    pending.paragraph_style = previous_style;
                 }
                 _ => self.walk(
                     el,
@@ -359,24 +600,43 @@ pub(crate) fn blocks(
     web: bool,
     image: impl FnMut(&str, &str, String) -> Result<Option<Block>, IngestError>,
 ) -> Result<Vec<Block>, IngestError> {
-    blocks_excluding_notes(root, prefix, web, &std::collections::HashSet::new(), image)
+    blocks_with_anchors(root, prefix, web, &HashSet::new(), image).map(|(blocks, _)| blocks)
 }
 
-pub(crate) fn blocks_excluding_notes(
+pub(crate) fn blocks_with_anchors(
     root: ElementRef<'_>,
     prefix: &str,
     web: bool,
-    note_ids: &std::collections::HashSet<String>,
+    note_ids: &HashSet<String>,
     image: impl FnMut(&str, &str, String) -> Result<Option<Block>, IngestError>,
-) -> Result<Vec<Block>, IngestError> {
-    Dom {
+) -> Result<(Vec<Block>, Anchors), IngestError> {
+    let name = html_name(root);
+    if !visible(root, web) || unsupported(name) {
+        return Err(crate::error::invalid(
+            "HTML",
+            format!("hidden or unsupported {name} content"),
+        ));
+    }
+    let mut dom = Dom {
         prefix,
         counter: 0,
         web,
         note_ids,
+        anchors: Anchors::default(),
         image,
-    }
-    .flow(root, 0)
+    };
+    let blocks = dom.flow(root, 0)?;
+    Ok((blocks, dom.anchors))
+}
+
+pub(crate) fn first_bookmark(blocks: &[Block]) -> Option<&str> {
+    blocks.iter().find_map(|block| match block {
+        Block::Table { rows, .. } => rows
+            .iter()
+            .flat_map(|row| &row.cells)
+            .find_map(|cell| first_bookmark(&cell.blocks)),
+        _ => Some(block.id()),
+    })
 }
 
 pub(crate) fn namespace_blocks(blocks: &mut [Block], prefix: &str) {

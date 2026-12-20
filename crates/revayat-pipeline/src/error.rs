@@ -11,6 +11,8 @@ pub enum PipelineError {
     Core(#[from] revayat_core::CoreError),
     #[error(transparent)]
     Docx(#[from] revayat_ooxml::OoxmlError),
+    #[error(transparent)]
+    Ingest(#[from] revayat_ingest::IngestError),
     #[error("{operation} {path}: {source}")]
     Io {
         operation: &'static str,

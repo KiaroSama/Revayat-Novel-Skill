@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     io::Read,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs},
     path::{Path, PathBuf},
@@ -19,7 +19,7 @@ use reqwest::{
     redirect::Policy,
 };
 use revayat_core::{
-    AssetRecord, BookDocument, Chapter, ChapterProvenance, SourceFormat, sha256_bytes,
+    AssetRecord, BookDocument, Chapter, ChapterProvenance, Footnote, SourceFormat, sha256_bytes,
 };
 use scraper::Html;
 use serde::{Deserialize, Serialize};
@@ -360,8 +360,9 @@ fn chapter(
     base: Option<&Url>,
     id: String,
     index: u32,
-    image: impl FnMut(&str, &str, String) -> Result<Option<revayat_core::Block>, IngestError>,
-) -> Result<Chapter, IngestError> {
+    note_offset: usize,
+    mut image: impl FnMut(&str, &str, String) -> Result<Option<revayat_core::Block>, IngestError>,
+) -> Result<(Chapter, Vec<Footnote>), IngestError> {
     if html.len() as u64 > MAX_TEXT_BYTES {
         return Err(IngestError::Limit("HTML text size"));
     }
@@ -381,30 +382,77 @@ fn chapter(
             break;
         }
     }
-    let mut blocks = dom::blocks(root, &id, true, image)?;
+    let links = dom::selector("a")?;
+    let identified = dom::selector("[id]")?;
+    let note_ids: HashSet<_> = root
+        .select(&links)
+        .filter(|&link| dom::visible(link, true) && dom::is_note_ref(link))
+        .map(|link| local_note_id(link.attr("href")))
+        .collect::<Result<_, _>>()?;
+    let mut bodies = BTreeMap::new();
+    for el in root
+        .select(&identified)
+        .filter(|&el| dom::visible(el, true))
+    {
+        let Some(target) = el.attr("id") else {
+            continue;
+        };
+        if note_ids.contains(target) {
+            if bodies.insert(target, el).is_some() {
+                return Err(invalid("HTML", "ambiguous note target"));
+            }
+        } else if dom::is_note(el) {
+            return Err(invalid("HTML", "unreferenced note in selected chapter"));
+        }
+    }
+    if bodies.len() != note_ids.len() {
+        return Err(invalid(
+            "HTML",
+            "note target is missing from the selected chapter",
+        ));
+    }
+    let (mut blocks, anchors) = dom::blocks_with_anchors(root, &id, true, &note_ids, &mut image)?;
     if blocks.is_empty() {
         return Err(invalid("HTML", "no chapter content"));
     }
-    dom::visit_runs(&mut blocks, &mut |_, run| {
-        run.footnote_ref = None;
-        if let Some(link) = run.hyperlink.take() {
-            if link.chars().any(char::is_control) || link.contains('\\') {
-                return Ok(());
+    let mut notes = Vec::new();
+    dom::visit_runs(&mut blocks, &mut |anchor, run| {
+        if run.footnote_ref.is_some() {
+            let target = local_note_id(run.hyperlink.as_deref())?;
+            let node = bodies
+                .get(target.as_str())
+                .ok_or_else(|| invalid("HTML", "note target is missing"))?;
+            let number = u32::try_from(note_offset + notes.len() + 1)
+                .map_err(|_| IngestError::Limit("HTML footnote count"))?;
+            let note_id = format!("fn{number:04}");
+            let (mut blocks, note_anchors) =
+                dom::blocks_with_anchors(*node, &note_id, true, &HashSet::new(), &mut image)?;
+            if blocks.is_empty() {
+                return Err(invalid("HTML", "referenced note is empty"));
             }
-            let resolved = Url::parse(&link)
-                .ok()
-                .or_else(|| base.and_then(|base| base.join(&link).ok()));
-            run.hyperlink = match resolved {
-                Some(url)
-                    if matches!(url.scheme(), "http" | "https" | "mailto")
-                        && url.username().is_empty()
-                        && url.password().is_none() =>
-                {
-                    Some(url.into())
+            dom::visit_runs(&mut blocks, &mut |_, run| {
+                if run.footnote_ref.is_some() {
+                    return Err(invalid("HTML", "nested note reference"));
                 }
-                None if !link.contains(':') && !link.starts_with("//") => Some(link),
-                _ => None,
-            };
+                if let Some(link) = run.hyperlink.take() {
+                    run.hyperlink = web_link(&link, base, &anchors, Some(&note_anchors))?;
+                }
+                Ok(())
+            })?;
+            run.footnote_ref = Some(note_id.clone());
+            run.hyperlink = None;
+            notes.push(Footnote {
+                id: note_id,
+                number,
+                blocks,
+                origin_chapter: Some(id.clone()),
+                anchor_block: Some(anchor.into()),
+                ..Footnote::default()
+            });
+            return Ok(());
+        }
+        if let Some(link) = run.hyperlink.take() {
+            run.hyperlink = web_link(&link, base, &anchors, None)?;
         }
         Ok(())
     })?;
@@ -416,17 +464,66 @@ fn chapter(
         })
         .filter(|t| !t.is_empty())
         .unwrap_or_else(|| format!("Chapter {index}"));
-    Ok(Chapter {
-        id,
-        index,
-        title,
-        blocks,
-        provenance: Some(ChapterProvenance {
-            source_sha256: sha256_bytes(html.as_bytes()),
-            source_locator: base.map(|u| u.as_str().into()),
-            pages: vec![],
-        }),
+    Ok((
+        Chapter {
+            id,
+            index,
+            title,
+            blocks,
+            provenance: Some(ChapterProvenance {
+                source_sha256: sha256_bytes(html.as_bytes()),
+                source_locator: base.map(|u| u.as_str().into()),
+                pages: vec![],
+            }),
+        },
+        notes,
+    ))
+}
+
+fn web_link(
+    link: &str,
+    base: Option<&Url>,
+    anchors: &dom::Anchors,
+    secondary: Option<&dom::Anchors>,
+) -> Result<Option<String>, IngestError> {
+    if link.chars().any(char::is_control) || link.contains('\\') {
+        return Ok(None);
+    }
+    let resolved = Url::parse(link)
+        .ok()
+        .or_else(|| base.and_then(|base| base.join(link).ok()));
+    let fragment = link.strip_prefix('#').or_else(|| {
+        let (url, base) = (resolved.as_ref()?, base?);
+        (url[..url::Position::AfterQuery] == base[..url::Position::AfterQuery])
+            .then_some(url.fragment())
+            .flatten()
+    });
+    if let Some(fragment) = fragment {
+        let fragment = uri_part(fragment)?;
+        let anchors = secondary
+            .filter(|other| other.contains(&fragment))
+            .unwrap_or(anchors);
+        return anchors.link(&fragment).map(Some);
+    }
+    Ok(match resolved {
+        Some(url)
+            if matches!(url.scheme(), "http" | "https" | "mailto")
+                && url.username().is_empty()
+                && url.password().is_none() =>
+        {
+            Some(url.into())
+        }
+        None if !link.contains(':') && !link.starts_with("//") => Some(link.into()),
+        _ => None,
     })
+}
+
+fn local_note_id(href: Option<&str>) -> Result<String, IngestError> {
+    let fragment = href
+        .and_then(|s| s.strip_prefix('#'))
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| invalid("HTML", "note reference requires a local fragment target"))?;
+    uri_part(fragment)
 }
 
 pub fn parse_html_chapter(
@@ -435,13 +532,17 @@ pub fn parse_html_chapter(
     assets_dir: Option<&Path>,
 ) -> Result<Chapter, IngestError> {
     let base = base_url.map(parse_url).transpose()?;
-    remote_chapter(
+    let (chapter, notes) = remote_chapter(
         html,
         base.as_ref(),
         assets_dir,
         Instant::now() + Duration::from_secs(60),
         &mut BTreeMap::new(),
-    )
+    )?;
+    if !notes.is_empty() {
+        return Err(invalid("HTML", "notes require book import"));
+    }
+    Ok(chapter)
 }
 
 fn remote_chapter(
@@ -450,10 +551,10 @@ fn remote_chapter(
     assets_dir: Option<&Path>,
     deadline: Instant,
     assets: &mut BTreeMap<String, AssetRecord>,
-) -> Result<Chapter, IngestError> {
+) -> Result<(Chapter, Vec<Footnote>), IngestError> {
     let mut downloaded = BTreeMap::new();
     let mut total = 0;
-    chapter(html, base, "ch0001".into(), 1, |src, alt, id| {
+    chapter(html, base, "ch0001".into(), 1, 0, |src, alt, id| {
         let (Some(base), Some(dir)) = (base, assets_dir) else {
             return Ok(None);
         };
@@ -493,13 +594,15 @@ pub fn import_url(
     let (url, media, raw) = fetch(url, deadline, MAX_TEXT_BYTES, false)?;
     let html = decode(&raw, media.as_deref())?;
     let mut assets = BTreeMap::new();
-    let mut chapter = remote_chapter(&html, Some(&url), Some(assets_dir), deadline, &mut assets)?;
+    let (mut chapter, notes) =
+        remote_chapter(&html, Some(&url), Some(assets_dir), deadline, &mut assets)?;
     let hash = sha256_bytes(&raw);
     if let Some(provenance) = &mut chapter.provenance {
         provenance.source_sha256.clone_from(&hash);
     }
     let mut book = BookDocument::new(SourceFormat::Html, hash, &chapter.title, "und");
     book.chapters.push(chapter);
+    book.footnotes = notes;
     book.assets = assets.into_values().collect();
     book.validate()?;
     Ok(book)
@@ -531,11 +634,12 @@ pub fn import_html_files(
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
-        let mut current = chapter(
+        let (mut current, notes) = chapter(
             &html,
             None,
             format!("ch{:04}", index + 1),
             (index + 1) as u32,
+            book.footnotes.len(),
             |src, alt, id| {
                 if Url::parse(src).is_ok() && !src.to_ascii_lowercase().starts_with("file:") {
                     return Ok(None);
@@ -570,6 +674,7 @@ pub fn import_html_files(
         }
         digests.push(digest);
         book.chapters.push(current);
+        book.footnotes.extend(notes);
     }
     book.source_sha256 = if let [only] = digests.as_slice() {
         only.clone()

@@ -111,6 +111,18 @@ fn markup_preserves_formatted_footnotes_and_escaped_literals() {
 }
 
 #[test]
+fn literal_inline_markup_roundtrips_backticks_and_controls() {
+    let span = revayat_core::InlineSpan {
+        text: "A  `B` \\C\tD\n[[fn:literal]] *E*".into(),
+        bold: true,
+        verbatim: true,
+        ..Default::default()
+    };
+    let encoded = revayat_core::render_spans(std::slice::from_ref(&span));
+    assert_eq!(revayat_core::parse_markup(&encoded), vec![span]);
+}
+
+#[test]
 fn naming_and_segment_edges() {
     assert!(!is_safe_filename("CON.txt"));
     assert!(!is_safe_filename("../book"));

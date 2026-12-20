@@ -16,7 +16,7 @@ const FONTS: [&str; 5] = [
     "Vazirmatn-Light.ttf",
     "OFL.txt",
 ];
-const MANIFESTS: [(&str, &[&str]); 5] = [
+const MANIFESTS: [(&str, &[&str]); 13] = [
     (
         "claude",
         &[
@@ -40,6 +40,20 @@ const MANIFESTS: [(&str, &[&str]); 5] = [
     ),
     ("antigravity", &[".antigravity-plugin/plugin.json"]),
     ("universal", &["plugin.json"]),
+    ("copilot", &[".copilot-plugin/plugin.json"]),
+    ("devin", &[".devin-plugin/plugin.json"]),
+    ("gemini", &["gemini-extension.json"]),
+    (
+        "hermes",
+        &[".hermes-plugin/plugin.yaml", ".hermes-plugin/INSTALL.md"],
+    ),
+    ("kimi", &[".kimi-plugin/plugin.json"]),
+    (
+        "muse",
+        &[".muse-plugin/plugin.json", ".muse-plugin/marketplace.json"],
+    ),
+    ("opencode", &[".opencode/INSTALL.md"]),
+    ("pi", &[".pi/extensions/INSTALL.md"]),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

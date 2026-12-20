@@ -7,6 +7,7 @@ static INLINE: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?P<escaped>\\(?:[\\*`]|\[\[fn:))",
         r"|\[\[fn:(?P<note>[A-Za-z0-9_-]+)\]\]",
+        r"|``(?P<escaped_verbatim>(?:[^`\\]|\\[\s\S])*)``",
         r"|`(?P<verbatim>[^`]*)`",
         r"|\*\*\*(?P<both>(?:[^*\\]|\\.)+?)\*\*\*",
         r"|\*\*(?P<bold>(?:[^*\\]|\\.)+?)\*\*",
@@ -99,6 +100,23 @@ fn parse_with_style(text: &str, style: (bool, bool), spans: &mut Vec<InlineSpan>
                         ..ordinary(String::new())
                     },
                 );
+            } else if let Some(code) = cap.name("escaped_verbatim") {
+                let mut text = String::new();
+                let mut remaining = code.as_str().chars();
+                while let Some(ch) = remaining.next() {
+                    text.push(if ch == '\\' {
+                        remaining.next().unwrap_or(ch)
+                    } else {
+                        ch
+                    });
+                }
+                push(
+                    spans,
+                    InlineSpan {
+                        verbatim: true,
+                        ..ordinary(text)
+                    },
+                );
             } else if let Some(code) = cap.name("verbatim") {
                 push(
                     spans,
@@ -148,7 +166,13 @@ pub fn render_spans(spans: &[InlineSpan]) -> String {
             if let Some(id) = &span.footnote {
                 body.push_str(&format!("[[fn:{id}]]"));
             } else if span.verbatim {
-                body.push_str(&format!("`{}`", span.text));
+                if span.text.contains('`')
+                    || (!marker.is_empty() && span.text.contains(['*', '\\']))
+                {
+                    body.push_str(&format!("``{}``", escape_markup(&span.text)));
+                } else {
+                    body.push_str(&format!("`{}`", span.text));
+                }
             } else {
                 body.push_str(&escape_markup(&span.text));
             }

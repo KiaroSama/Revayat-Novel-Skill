@@ -1,8 +1,8 @@
 use std::{collections::BTreeMap, fs, io::Write, path::Path};
 
 use revayat_core::{
-    AssetRecord, Block, BookDocument, Chapter, Footnote, FootnoteOrigin, Orientation, PageGeometry,
-    SourceFormat, TextRun, sha256_file,
+    AssetRecord, Block, BookDocument, Chapter, Footnote, FootnoteOrigin, NotePlacement,
+    Orientation, PageGeometry, SourceFormat, TextRun, sha256_file,
 };
 use roxmltree::Node;
 
@@ -48,7 +48,8 @@ pub fn read_docx(path: &Path, assets_dir: &Path) -> Result<BookDocument, OoxmlEr
         types,
         assets: BTreeMap::new(),
         anchors,
-        notes: BTreeMap::new(),
+        notes: Vec::new(),
+        book_title: book.title.clone(),
     };
     let mut blocks = intake.blocks(body, &rels)?;
     if blocks.is_empty() {
@@ -243,41 +244,44 @@ fn materialize_notes(
     rels: &BTreeMap<String, Relationship>,
     book: &mut BookDocument,
 ) -> Result<(), OoxmlError> {
-    let Some(part) = related(rels, "footnotes")? else {
-        return if anchors.is_empty() {
-            Ok(())
-        } else {
-            Err(OoxmlError::Package("missing footnotes part".into()))
-        };
-    };
-    let xml = intake.package.xml(part)?;
-    let doc = opc::parse(&xml, part)?;
-    if !doc.root_element().has_tag_name((W, "footnotes")) {
-        return Err(OoxmlError::Package("expected footnotes root".into()));
-    }
-    let bodies = opc::footnote_bodies(doc.root_element())?;
-    let note_rels = intake.package.relationships(part)?;
     let note_ids = std::mem::take(&mut intake.notes);
-    for (original, canonical) in note_ids {
-        let (chapter, block) = anchors
-            .get(&canonical)
-            .ok_or_else(|| OoxmlError::Package(format!("missing note anchor {canonical}")))?;
-        let n = bodies
-            .get(original.as_str())
-            .ok_or_else(|| OoxmlError::Package(format!("missing note body {original}")))?;
-        let blocks = intake.blocks(*n, &note_rels)?;
-        let number = canonical
-            .strip_prefix("fn")
-            .and_then(|number| number.parse().ok())
-            .ok_or_else(|| OoxmlError::Package("invalid allocated note ID".into()))?;
-        book.footnotes.push(Footnote {
-            id: canonical,
-            number,
-            blocks,
-            origin_chapter: Some(chapter.clone()),
-            anchor_block: Some(block.clone()),
-            origin: FootnoteOrigin::Source,
-        });
+    for placement in opc::NOTE_PLACEMENTS {
+        let tag = opc::note_tag(placement);
+        let plural = format!("{tag}s");
+        if !note_ids.iter().any(|note| note.placement == placement) {
+            continue;
+        }
+        let part = related(rels, &plural)?
+            .ok_or_else(|| OoxmlError::Package(format!("missing {plural} part")))?;
+        let xml = intake.package.xml(part)?;
+        let doc = opc::parse(&xml, part)?;
+        if !doc.root_element().has_tag_name((W, plural.as_str())) {
+            return Err(OoxmlError::Package(format!("expected {plural} root")));
+        }
+        let bodies = opc::note_bodies(doc.root_element(), tag)?;
+        let note_rels = intake.package.relationships(part)?;
+        for note in note_ids.iter().filter(|note| note.placement == placement) {
+            let (chapter, block) = anchors.get(&note.canonical).ok_or_else(|| {
+                OoxmlError::Package(format!("missing note anchor {}", note.canonical))
+            })?;
+            let n = bodies.get(note.original.as_str()).ok_or_else(|| {
+                OoxmlError::Package(format!("missing {tag} body {}", note.original))
+            })?;
+            let mut blocks = intake.blocks(*n, &note_rels)?;
+            if blocks.iter().all(|block| matches!(block, Block::Paragraph { runs, .. } if runs.iter().all(|run| run.text.trim().is_empty() && run.footnote_ref.is_none()))) {
+                return Err(OoxmlError::Package(format!("referenced {tag} body is empty")));
+            }
+            prefix_note_blocks(&mut blocks, &note.canonical);
+            book.footnotes.push(Footnote {
+                id: note.canonical.clone(),
+                number: note.number,
+                blocks,
+                origin_chapter: Some(chapter.clone()),
+                anchor_block: Some(block.clone()),
+                origin: FootnoteOrigin::Source,
+                placement,
+            });
+        }
     }
     if !intake.notes.is_empty() {
         return Err(OoxmlError::Unsupported("nested footnote reference".into()));
@@ -286,12 +290,39 @@ fn materialize_notes(
     Ok(())
 }
 
+fn prefix_note_blocks(blocks: &mut [Block], prefix: &str) {
+    for block in blocks {
+        let id = match block {
+            Block::Paragraph { id, .. }
+            | Block::Heading { id, .. }
+            | Block::Image { id, .. }
+            | Block::PageBreak { id }
+            | Block::SceneBreak { id } => id,
+            Block::Table { id, rows } => {
+                for cell in rows.iter_mut().flat_map(|row| &mut row.cells) {
+                    prefix_note_blocks(&mut cell.blocks, prefix);
+                }
+                id
+            }
+        };
+        *id = format!("{prefix}-{id}");
+    }
+}
+
+struct NoteOccurrence {
+    placement: NotePlacement,
+    original: String,
+    canonical: String,
+    number: u32,
+}
+
 pub(crate) struct Intake<'a> {
     package: &'a mut Package,
     types: BTreeMap<String, String>,
     assets: BTreeMap<String, (AssetRecord, Vec<u8>)>,
     anchors: BTreeMap<String, String>,
-    notes: BTreeMap<String, String>,
+    notes: Vec<NoteOccurrence>,
+    book_title: String,
 }
 
 pub(crate) fn block_id(n: Node<'_, '_>, instance: usize) -> String {
@@ -336,6 +367,15 @@ impl Intake<'_> {
         let style = ppr
             .and_then(|p| child(p, W, "pStyle"))
             .and_then(|p| p.attribute((W, "val")));
+        if style == Some("RevayatBookTitle")
+            && text_of(n)
+                == crate::docqa::rendered_text(&[TextRun {
+                    text: self.book_title.clone(),
+                    ..Default::default()
+                }])
+        {
+            return Ok(());
+        }
         if (style == Some("RevayatTOC")
             || n.descendants().any(|a| {
                 a.has_tag_name((W, "instrText"))
@@ -350,6 +390,7 @@ impl Intake<'_> {
             return Ok(());
         }
         if style == Some("Caption")
+            && child(n, W, "bookmarkStart").is_none()
             && let Some(Block::Image { caption, .. }) = out.last_mut()
             && caption.is_empty()
         {
@@ -379,12 +420,12 @@ impl Intake<'_> {
                     .map(|n| n + 1)
             });
         let mut runs = Vec::new();
-        let mut sequence = 0;
+        let sequence = std::cell::Cell::new(0);
         let mut recognizable = false;
-        let mut flush = |out: &mut Vec<Block>, runs: &mut Vec<TextRun>, empty: bool| {
+        let flush = |out: &mut Vec<Block>, runs: &mut Vec<TextRun>, empty: bool| {
             if empty || !runs.is_empty() {
-                let id = block_id(n, sequence);
-                sequence += 1;
+                let id = block_id(n, sequence.get());
+                sequence.set(sequence.get() + 1);
                 let runs = std::mem::take(runs);
                 if let Some(level) = level {
                     out.push(Block::Heading { id, level, runs });
@@ -424,18 +465,22 @@ impl Intake<'_> {
                     Event::Text(t) => runs.push(t),
                     Event::Image(m) => {
                         flush(out, &mut runs, false);
-                        out.push(self.image(&m, format!("{}-{}", block_id(n, 0), out.len()))?);
+                        out.push(self.image(&m, block_id(n, sequence.get()))?);
+                        sequence.set(sequence.get() + 1);
                     }
                     Event::Break => {
                         flush(out, &mut runs, false);
                         out.push(Block::PageBreak {
-                            id: format!("{}-{}", block_id(n, 0), out.len()),
+                            id: block_id(n, sequence.get()),
                         });
+                        sequence.set(sequence.get() + 1);
                     }
                 }
             }
         }
-        let marker = n.descendants().any(|a| a.has_tag_name((W, "footnoteRef")));
+        let marker = n
+            .descendants()
+            .any(|a| a.has_tag_name((W, "footnoteRef")) || a.has_tag_name((W, "endnoteRef")));
         flush(out, &mut runs, !recognizable && !marker);
         Ok(())
     }
@@ -497,6 +542,7 @@ impl Intake<'_> {
         let template = TextRun {
             bold: has("b") || has("bCs"),
             italic: has("i") || has("iCs"),
+            verbatim: prop("rStyle") == Some("RevayatVerbatim"),
             underline: props.and_then(|p| child(p, W, "u")).is_some() && prop("u") != Some("none"),
             strikethrough: has("strike") || has("dstrike"),
             superscript: prop("vertAlign") == Some("superscript"),
@@ -534,19 +580,33 @@ impl Intake<'_> {
                     }
                     out.extend(items.into_iter().map(Event::Image));
                 }
-                "footnoteReference" => {
+                "footnoteReference" | "endnoteReference" => {
                     let id = required(c, Some(W), "id")?;
-                    let next = self.notes.len() + 1;
-                    let note = self
-                        .notes
-                        .entry(id.into())
-                        .or_insert_with(|| format!("fn{next:04}"));
+                    let number = u32::try_from(self.notes.len() + 1)
+                        .map_err(|_| OoxmlError::Limit("note occurrences".into()))?;
+                    let canonical = format!("fn{number:04}");
+                    self.notes.push(NoteOccurrence {
+                        placement: opc::note_placement(c)
+                            .ok_or_else(|| OoxmlError::Package("unknown note placement".into()))?,
+                        original: id.into(),
+                        canonical: canonical.clone(),
+                        number,
+                    });
                     out.push(Event::Text(TextRun {
-                        footnote_ref: Some(note.clone()),
+                        footnote_ref: Some(canonical),
                         ..template.clone()
                     }));
                 }
-                "rPr" | "footnoteRef" | "lastRenderedPageBreak" => {}
+                "noBreakHyphen" | "softHyphen" => out.push(Event::Text(TextRun {
+                    text: if c.has_tag_name((W, "noBreakHyphen")) {
+                        "\u{2011}"
+                    } else {
+                        "\u{00ad}"
+                    }
+                    .into(),
+                    ..template.clone()
+                })),
+                "rPr" | "footnoteRef" | "endnoteRef" | "lastRenderedPageBreak" => {}
                 _ => {
                     return Err(OoxmlError::Unsupported(format!(
                         "unrepresented run element {}",
@@ -562,16 +622,15 @@ impl Intake<'_> {
         if self.assets.len() >= 4096 {
             return Err(OoxmlError::Limit("embedded image count".into()));
         }
-        let prefix = self.assets.len() + 1;
-        let (record, _) = self.assets.entry(m.target.clone()).or_insert_with(|| {
+        let (record, _) = self.assets.entry(m.sha256.clone()).or_insert_with(|| {
             (
                 AssetRecord {
-                    id: format!("image-{prefix}"),
+                    id: format!("image-{}", m.sha256),
                     media_type: m.media_type.into(),
                     sha256: m.sha256.clone(),
                     width_px: m.width_px,
                     height_px: m.height_px,
-                    rel_path: format!("image-{prefix}.{}", m.extension),
+                    rel_path: format!("image-{}.{}", m.sha256, m.extension),
                     original_bytes_preserved: true,
                 },
                 m.bytes.clone(),

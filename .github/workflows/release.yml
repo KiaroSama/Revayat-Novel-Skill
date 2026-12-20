@@ -4,9 +4,9 @@ name: Release & Sign
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to build, sign, and publish (e.g. v3.0.0)'
+        description: 'Release tag to build, sign, and publish (e.g. 3.5)'
         type: string
-        default: 'v3.0.0'
+        default: '3.5'
         required: true
 
 permissions: {}
@@ -16,13 +16,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  secrets-check:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/gitleaks.yml
   validate:
     permissions:
       contents: read
+      statuses: write
     uses: ./.github/workflows/ci.yml
   build:
     name: Build release (${{ matrix.name }})
-    needs: validate
+    needs: [validate, secrets-check]
     permissions:
       contents: read
     runs-on: ${{ matrix.runner }}
@@ -57,9 +62,9 @@ jobs:
         shell: bash
         run: |
           export LC_ALL=C
-          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]] ||
+          if [[ "$TAG" != "3.5" ]] ||
              ! git check-ref-format "refs/tags/$TAG"; then
-            printf '%s\n' 'Use a version tag such as v3.0.0 or v3.0.0-rc.1.' >&2
+            printf '%s\n' 'Use a version tag such as 3.5.' >&2
             exit 1
           fi
 
@@ -71,22 +76,26 @@ jobs:
         shell: bash
         run: |
           rustup set default-host "$RUST_TARGET"
-          rustup toolchain install "1.100.0-$RUST_TARGET" --profile minimal
-          rustup default "1.100.0-$RUST_TARGET"
+          rustup toolchain install "1.100.1-$RUST_TARGET" --profile minimal
+          rustup default "1.100.1-$RUST_TARGET"
 
       - name: Build and check the release binary
         shell: bash
         run: |
           version=$(rustc --version --verbose)
-          if [[ "$version" != 'rustc 1.100.0 '* ]] || ! grep -Fxq "host: $RUST_TARGET" <<< "$version"; then
-            printf '%s\n' 'Expected Rust 1.100.0 on the matrix host target.' >&2
+          if [[ "$version" != 'rustc 1.100.1 '* ]] || ! grep -Fxq "host: $RUST_TARGET" <<< "$version"; then
+            printf '%s\n' 'Expected Rust 1.100.1 on the matrix host target.' >&2
             exit 1
           fi
           cargo build --workspace --release --locked --target "$RUST_TARGET" --bin revayat-novel
           mkdir -p dist
           binary="dist/revayat-novel-${TAG}-${TARGET_NAME}${EXT}"
           cp "target/$RUST_TARGET/release/revayat-novel${EXT}" "$binary"
-          "$binary" --version
+          test "$("$binary" --version)" = "revayat-novel 3.5.0"
+          "$binary" doctor --verify-logo crates/revayat-cli/assets/Logo.png
+          if [[ "$EXT" == .exe ]]; then
+            BINARY="$binary" pwsh -NoProfile -Command 'if (-not [System.Drawing.Icon]::ExtractAssociatedIcon((Resolve-Path $env:BINARY).Path)) { throw "Missing icon" }'
+          fi
           "$binary" --help
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

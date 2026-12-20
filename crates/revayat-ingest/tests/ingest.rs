@@ -338,9 +338,42 @@ fn pdf_preserves_page_geometry_text_pixels_and_renders() -> TestResult {
     let page_ops = [
         vec![
             Operation::new("BT", vec![]),
+            Operation::new("Tf", vec!["F1".into(), 18.into()]),
+            Operation::new("Td", vec![15.into(), 81.into()]),
+            Operation::new(
+                "TJ",
+                vec![
+                    vec![
+                        Object::string_literal("M"),
+                        (-310).into(),
+                        Object::string_literal("O"),
+                        (-310).into(),
+                        Object::string_literal("O"),
+                        (-310).into(),
+                        Object::string_literal("N"),
+                        (-900).into(),
+                        Object::string_literal("L"),
+                        (-310).into(),
+                        Object::string_literal("I"),
+                        (-310).into(),
+                        Object::string_literal("T"),
+                    ]
+                    .into(),
+                ],
+            ),
+            Operation::new("ET", vec![]),
+            Operation::new("BT", vec![]),
             Operation::new("Tf", vec!["F1".into(), 12.into()]),
             Operation::new("Td", vec![15.into(), 60.into()]),
-            Operation::new("Tj", vec![Object::string_literal("A readable paragraph.")]),
+            Operation::new(
+                "Tj",
+                vec![Object::string_literal("A readable paragraph that")],
+            ),
+            Operation::new("Td", vec![0.into(), (-24).into()]),
+            Operation::new(
+                "Tj",
+                vec![Object::string_literal("continues across a spaced line.")],
+            ),
             Operation::new("ET", vec![]),
         ],
         vec![
@@ -384,10 +417,26 @@ fn pdf_preserves_page_geometry_text_pixels_and_renders() -> TestResult {
     assert!(summary.pages[1].scanned);
     let book = read_pdf(&path, &assets)?;
     assert_eq!(book.page_geometry.width_twips, 3600);
+    assert!(
+        book.chapters
+            .iter()
+            .flat_map(|chapter| &chapter.blocks)
+            .any(|block| {
+                matches!(block, Block::Heading { .. })
+                    && block
+                        .runs()
+                        .iter()
+                        .map(|run| run.text.as_str())
+                        .collect::<String>()
+                        == "MOON LIT"
+            })
+    );
     assert!(book.chapters.iter().flat_map(|c| &c.blocks).any(|b| {
         b.runs()
             .iter()
-            .any(|r| r.text.contains("A readable paragraph."))
+            .map(|run| run.text.as_str())
+            .collect::<String>()
+            .contains("A readable paragraph that continues across a spaced line.")
     }));
     assert_eq!(book.assets.len(), 1);
     let asset = &book.assets[0];
@@ -406,6 +455,93 @@ fn pdf_preserves_page_geometry_text_pixels_and_renders() -> TestResult {
             .dpi
             .is_some_and(|dpi| dpi.into_iter().all(|d| (d - 144.0).abs() < 0.025))
     );
+    if revayat_ingest::locate_tesseract().is_some() {
+        let input = revayat_ingest::render_pdf_selection(
+            &path,
+            &dir.path().join("ocr-fixture"),
+            288.0,
+            Some(&std::collections::BTreeSet::from([1])),
+        )?;
+        let ocr = revayat_ingest::run_tesseract_tsv(&input[0], "eng", 40)?;
+        assert!(ocr.tokens.iter().any(|word| {
+            word.text.eq_ignore_ascii_case("readable")
+                && word.confidence.is_some_and(|confidence| confidence > 0.0)
+                && word.bbox_px[2] > word.bbox_px[0]
+                && word.bbox_px[3] > word.bbox_px[1]
+        }));
+    }
     assert!(render_pdf_pages(&path, dir.path(), f32::MAX).is_err());
+    let split = dir.path().join("split");
+    let sources = revayat_ingest::split_source_pages(&path, &book.source_sha256, &split)?;
+    assert_eq!(sources.len(), 2);
+    assert_eq!(sources[0].geometry.margin_top_twips, 108);
+    assert_eq!(sources[0].geometry, book.page_geometry);
+    assert_eq!(sources[1].geometry.margin_top_twips, 0);
+    for (entry, original_render) in sources.iter().zip(paths) {
+        let source = split.join(format!("page-{:04}.pdf", entry.page_number));
+        assert_eq!(revayat_core::sha256_file(&source)?, entry.sha256);
+        assert_eq!(inspect_pdf(&source)?.page_count, 1);
+        let rendered =
+            render_pdf_pages(&source, &split.join(entry.page_number.to_string()), 144.0)?;
+        assert_eq!(fs::read(&rendered[0])?, fs::read(original_render)?);
+    }
+    assert_eq!(
+        revayat_ingest::split_source_pages(&path, &book.source_sha256, &split)?,
+        sources
+    );
+    let sidecar = dir.path().join("synthetic-ocr.json");
+    let review = dir.path().join("synthetic-review.json");
+    let sidecar_bytes = serde_json::to_vec(&serde_json::json!({
+        "schema": "revayat-novel/ocr-sidecar@1",
+        "recognition": "tesseract-tsv",
+        "source_sha256": book.source_sha256,
+        "language": "eng",
+        "raster_dpi": 144.0,
+        "pages": [{"page_number": 2, "width_px": 360, "height_px": 180, "tokens": []}],
+    }))?;
+    fs::write(&sidecar, &sidecar_bytes)?;
+    let decisions = |digest: &str| {
+        serde_json::to_vec(&serde_json::json!({
+            "source_sha256": book.source_sha256,
+            "ocr_sidecar_sha256": digest,
+            "pages": [{"page_number": 2, "content": {"role": "plate"}}],
+        }))
+    };
+    fs::write(&review, decisions("stale")?)?;
+    let reviewed_work = dir.path().join("reviewed");
+    assert!(
+        revayat_ingest::read_pdf_with_reviewed_ocr(&path, &reviewed_work, &sidecar, &review)
+            .is_err()
+    );
+    fs::write(&review, decisions(&sha256_bytes(&sidecar_bytes))?)?;
+    let adopted =
+        revayat_ingest::read_pdf_with_reviewed_ocr(&path, &reviewed_work, &sidecar, &review)?;
+    assert_eq!(adopted, book);
+    let mixed_work = dir.path().join("mixed");
+    for x in [2, 1] {
+        fs::write(
+            &review,
+            serde_json::to_vec(&serde_json::json!({
+                "source_sha256":book.source_sha256,
+                "ocr_sidecar_sha256":sha256_bytes(&sidecar_bytes),
+                "pages":[{"page_number":2,"content":{"role":"mixed","items":[{"paragraph":"Text before figure"},{"figure":[x,0,1,1]}]}}]
+            }))?,
+        )?;
+        let result =
+            revayat_ingest::read_pdf_with_reviewed_ocr(&path, &mixed_work, &sidecar, &review);
+        if x == 2 {
+            assert!(result.is_err());
+        } else {
+            let mixed = result?;
+            let crop = mixed
+                .assets
+                .iter()
+                .find(|a| a.width_px == 1)
+                .ok_or("missing crop")?;
+            assert!(!crop.original_bytes_preserved);
+            let img = image::open(mixed_work.join("assets").join(&crop.rel_path))?.to_rgb8();
+            assert_eq!(img.get_pixel(0, 0).0, [0, 0, 255]);
+        }
+    }
     Ok(())
 }

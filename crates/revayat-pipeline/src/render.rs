@@ -42,7 +42,10 @@ fn open_png(path: &Path) -> Result<RgbImage, PipelineError> {
         path: path.into(),
         source,
     })?;
-    let rgba = image.into_rgba8();
+    let mut rgba = image.into_rgba8();
+    if revayat_ingest::compute::composite_white(&mut rgba) {
+        return Ok(image::DynamicImage::ImageRgba8(rgba).into_rgb8());
+    }
     Ok(RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
         let [r, g, b, a] = rgba.get_pixel(x, y).0;
         let blend = |channel| {
@@ -407,7 +410,15 @@ pub fn wordrender(
             run_bounded(command, program, timeout)?;
         }
         WordBackend::Word(_) => {
-            let shell = locate(&["pwsh.exe"]).ok_or(PipelineError::RendererUnavailable)?;
+            // A document directory on PATH must never supply the command interpreter.
+            let shell = [
+                r"C:\Program Files\PowerShell\7\pwsh.exe",
+                r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+            ]
+            .into_iter()
+            .map(PathBuf::from)
+            .find(|p| executable(p))
+            .ok_or(PipelineError::RendererUnavailable)?;
             let word_input = strip_verbatim_prefix(&original);
             let word_output = strip_verbatim_prefix(&rendered);
             let mut command = Command::new(&shell);

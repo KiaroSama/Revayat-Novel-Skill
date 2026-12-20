@@ -5,6 +5,22 @@ use revayat_core::{
     TextRun, TranslationStage, save_book, sha256_bytes,
 };
 use revayat_pipeline::{batch, chunk, doctor, editorial, merge, pages, qa, render};
+use revayat_pipeline::{
+    editorial::{EditorialManifest, ReviewClaims},
+    stages::{EvidenceFile, StageEvidence},
+};
+
+fn claims(manifest: &EditorialManifest) -> ReviewClaims {
+    ReviewClaims {
+        request: manifest.request.clone(),
+        sheets: manifest
+            .sheets
+            .iter()
+            .map(|sheet| sheet.request.clone())
+            .collect(),
+        reviewed: manifest.units.iter().map(|unit| unit.id.clone()).collect(),
+    }
+}
 
 fn source() -> BookDocument {
     let hash = sha256_bytes(b"synthetic source");
@@ -57,19 +73,15 @@ fn worksheets_are_bounded_and_bound_to_the_source() -> Result<(), Box<dyn Error>
     let temp = tempfile::tempdir()?;
     let mut book = source();
     let limit = chunk::ChunkBudget {
-        max_chars: 32,
-        max_tokens: 20,
+        max_chars: 214,
+        max_tokens: 65,
     };
     let manifest = chunk::build_worksheets(&book, temp.path(), limit)?;
     assert!(manifest.sheets.len() > 2);
     for sheet in &manifest.sheets {
         assert!(
-            sheet
-                .units
-                .iter()
-                .map(|unit| unit.text.chars().count())
-                .sum::<usize>()
-                <= 32
+            sheet.to_markdown().chars().count() <= limit.max_chars
+                && chunk::estimate_tokens(&sheet.to_markdown()) <= limit.max_tokens
         );
         assert_eq!(
             chunk::Worksheet::from_markdown(&sheet.to_markdown())?,
@@ -180,17 +192,39 @@ fn strict_merge_preserves_source_notes_and_rejects_duplicate_local_anchors()
     assert_eq!(chunk::chunk_status(&book, &chunks)?.invalid, 1);
     assert!(merge::merge_work_dir(work.path()).is_err());
     assert_eq!(fs::read(&path)?, before);
-    for reply in replies {
+    for reply in &replies {
         fs::write(chunks.join(reply.reply_filename()), reply.to_markdown())?;
     }
     assert_eq!(merge::merge_work_dir(work.path())?.translator_notes, 1);
-    let merged = revayat_core::load_book(path)?;
+    let merged = revayat_core::load_book(&path)?;
+    assert!(chunk::chunk_status(&merged, &chunks)?.merged > 0);
     assert!(revayat_core::check_note_graph(&merged).is_empty());
     assert_eq!(merged.footnotes.len(), 2);
     assert_eq!(
         merged.footnotes[1].origin,
         revayat_core::FootnoteOrigin::Translator
     );
+    let reply = replies
+        .iter_mut()
+        .find(|sheet| sheet.units.iter().any(|unit| unit.id == "tr-1"))
+        .ok_or("missing test note reply")?;
+    let note = reply
+        .units
+        .iter_mut()
+        .find(|unit| unit.id == "tr-1")
+        .ok_or("missing test note")?;
+    note.text = "یادداشت اصلاح‌شدهٔ مترجم".into();
+    fs::write(chunks.join(reply.reply_filename()), reply.to_markdown())?;
+    merge::merge_work_dir(work.path())?;
+    let corrected = revayat_core::load_book(&path)?;
+    assert_eq!(corrected.footnotes[1].id, merged.footnotes[1].id);
+    assert_ne!(corrected.footnotes[1].blocks, merged.footnotes[1].blocks);
+    let mut edited = corrected;
+    edited.title.push('!');
+    save_book(&path, &edited)?;
+    let before = fs::read(&path)?;
+    assert!(merge::merge_work_dir(work.path()).is_err());
+    assert_eq!(fs::read(&path)?, before);
     Ok(())
 }
 
@@ -258,6 +292,7 @@ fn pages_require_current_evidence_and_all_six_stages() -> Result<(), Box<dyn Err
         let preview = pages::preview(work.path(), page)?;
         let mut review = pages::VisualReview {
             preview_sha256: preview.sha256,
+            visual_sha256: None,
             layout_matches: true,
             text_readable: true,
             direction_correct: false,
@@ -280,16 +315,109 @@ fn pages_require_current_evidence_and_all_six_stages() -> Result<(), Box<dyn Err
         );
     }
     assert!(pages::next(work.path())?.is_none());
-    for stage in TranslationStage::ALL {
-        pages::record_stage(work.path(), stage, &evidence, 0)?;
-    }
-    assert_eq!(pages::status(work.path())?.signoff, SignoffState::Approved);
-    assert!(qa::qa_work_dir(work.path())?.ok());
+    assert!(
+        pages::record_stage(
+            work.path(),
+            TranslationStage::InitialTranslation,
+            &evidence,
+            0
+        )
+        .is_err()
+    );
+    let ready = revayat_core::load_book(work.path().join("book.json"))?;
+    let revision = revayat_core::published_digest(&ready)?;
+    let initial = StageEvidence {
+        stage: TranslationStage::InitialTranslation,
+        revision: revision.clone(),
+        document: None,
+        rendering: None,
+        reviewed_pages: vec![],
+    };
+    fs::write(&evidence, serde_json::to_vec(&initial)?)?;
+    pages::record_stage(work.path(), initial.stage, &evidence, 0)?;
+    let docx = work.path().join("book.docx");
+    revayat_ooxml::build_docx(&ready, &docx, &Default::default())?;
+    let mut later = StageEvidence {
+        stage: TranslationStage::TypesettingLayout,
+        document: Some(EvidenceFile::capture(&docx)?),
+        ..initial
+    };
+    let evidence2 = work.path().join("stage-layout.json");
+    fs::write(&evidence2, serde_json::to_vec(&later)?)?;
+    pages::record_stage(work.path(), later.stage, &evidence2, 0)?;
+    assert_eq!(
+        pages::status(work.path())?.signoff,
+        SignoffState::Pending(TranslationStage::IndependentReview)
+    );
+    assert!(!qa::qa_work_dir(work.path())?.ok());
+    later.stage = TranslationStage::IndependentReview;
+    let review_evidence = work.path().join("stage-review.json");
+    fs::write(&review_evidence, serde_json::to_vec(&later)?)?;
+    assert!(pages::record_stage(work.path(), later.stage, &review_evidence, 0).is_err());
+    let meaning = editorial::meaning::sheets(work.path())?;
+    editorial::meaning::record(work.path(), claims(&meaning), vec![])?;
+    let fluency = editorial::fluency::sheets(work.path(), &[])?;
+    let mut incomplete = claims(&fluency);
+    incomplete.sheets.clear();
+    assert!(editorial::fluency::record(work.path(), incomplete, vec![]).is_err());
+    editorial::fluency::record(work.path(), claims(&fluency), vec![])?;
+    pages::record_stage(work.path(), later.stage, &review_evidence, 0)?;
     fs::write(&evidence, "changed evidence")?;
     assert_eq!(
         pages::status(work.path())?.signoff,
         SignoffState::Rejected(TranslationStage::InitialTranslation)
     );
+    Ok(())
+}
+
+#[test]
+fn pdf_page_plan_refuses_missing_source_before_creating_manifest() -> Result<(), Box<dyn Error>> {
+    let work = tempfile::tempdir()?;
+    let mut book = source();
+    book.source_format = SourceFormat::Pdf;
+    save_book(work.path().join("book.json"), &book)?;
+    assert!(
+        pages::build(work.path(), chunk::ChunkBudget::default())
+            .is_err_and(|error| error.to_string().contains("source-missing"))
+    );
+    assert!(!work.path().join("pages/manifest.json").exists());
+    Ok(())
+}
+
+#[test]
+fn page_merge_retry_is_bounded_and_restores_only_its_own_source() -> Result<(), Box<dyn Error>> {
+    let work = tempfile::tempdir()?;
+    let book_path = work.path().join("book.json");
+    save_book(&book_path, &source())?;
+    let plan = pages::build(work.path(), chunk::ChunkBudget::default())?;
+    for job in &plan.jobs {
+        answer(&work.path().join("pages"), &job.sheet)?;
+        pages::merge(work.path(), job.page)?;
+    }
+    let before = revayat_core::load_book(&book_path)?;
+    let sheet = &plan.jobs[0].sheet;
+    let reply_path = work.path().join("pages").join(sheet.reply_filename());
+    let current = fs::read_to_string(&reply_path)?;
+    fs::write(&reply_path, current.replace("شب آرام بود.", "شب ساکت بود."))?;
+    pages::merge(work.path(), 1)?;
+    let after = revayat_core::load_book(&book_path)?;
+    assert_ne!(before.chapters[0], after.chapters[0]);
+    assert_eq!(before.chapters[1], after.chapters[1]);
+    let merged_bytes = fs::read(&book_path)?;
+    fs::write(&reply_path, "invalid reply")?;
+    assert!(pages::merge(work.path(), 1).is_err());
+    fs::write(&reply_path, current)?;
+    assert!(
+        pages::merge(work.path(), 1).is_err_and(|error| error.to_string().contains("exhausted"))
+    );
+    assert_eq!(merged_bytes, fs::read(&book_path)?);
+    let state = revayat_core::RunState::load(work.path())?;
+    assert_eq!(state.pages[&1].attempts, revayat_core::MAX_REPAIR_ATTEMPTS);
+    assert_eq!(
+        state.pages[&1].last_failure.as_deref(),
+        Some("merge-refused")
+    );
+    assert_eq!(state.pages[&2].attempts, 1);
     Ok(())
 }
 
@@ -304,6 +432,11 @@ fn editorial_is_bound_to_revision_and_retains_emphasis_and_locked_terms()
         &work.path().join("chunks"),
         chunk::ChunkBudget::default(),
     )?;
+    let meaning = editorial::meaning::sheets(work.path())?;
+    let mut wrong = claims(&meaning);
+    wrong.request = "foreign".into();
+    assert!(editorial::meaning::record(work.path(), wrong, vec![]).is_err());
+    editorial::meaning::record(work.path(), claims(&meaning), vec![])?;
     let locks = vec!["night".to_string()];
     let manifest = editorial::fluency::sheets(work.path(), &locks)?;
     let id = "b1".to_string();
@@ -311,33 +444,88 @@ fn editorial_is_bound_to_revision_and_retains_emphasis_and_locked_terms()
         id: id.clone(),
         text: "changed night".into(),
     };
-    assert!(editorial::fluency::record(work.path(), &manifest.request, vec![bad]).is_err());
+    assert!(editorial::fluency::record(work.path(), claims(&manifest), vec![bad]).is_err());
     let good = editorial::FluencyEdit {
         id,
         text: "**Quiet night, still night, long night.**".into(),
     };
-    editorial::fluency::record(work.path(), &manifest.request, vec![good])?;
-    editorial::fluency::apply(work.path())?;
+    editorial::fluency::record(work.path(), claims(&manifest), vec![good])?;
+    let proposal_path = work.path().join("fluency/review.json");
+    let proposal = fs::read(&proposal_path)?;
+    let report = editorial::fluency::apply(work.path())?;
+    let published = work.path().join("book.json");
+    let applied_book = fs::read(&published)?;
+    let after = revayat_core::published_digest(&BookDocument::from_json(&applied_book)?)?;
+    let journal = work.path().join("fluency/apply-pending.json");
+    fs::write(
+        &journal,
+        serde_json::to_vec(&serde_json::json!({
+            "before": manifest.revision,
+            "after": after,
+            "proposal": serde_json::from_slice::<serde_json::Value>(&proposal)?,
+            "report": report,
+        }))?,
+    )?;
+    fs::write(&proposal_path, proposal)?;
+    assert_eq!(
+        editorial::fluency::status(work.path())?,
+        editorial::EditorialStatus::Pending
+    );
+    assert_eq!(editorial::fluency::apply(work.path())?, report);
+    assert_eq!(fs::read(&published)?, applied_book);
+    assert!(!journal.exists());
     assert!(editorial::fluency::apply(work.path()).is_err());
     let meaning = editorial::meaning::sheets(work.path())?;
-    assert!(
-        editorial::meaning::record(
-            work.path(),
-            "foreign",
-            vec![],
-            meaning.units.iter().map(|u| u.id.clone()).collect()
-        )
-        .is_err()
-    );
-    editorial::meaning::record(
-        work.path(),
-        &meaning.request,
-        vec![],
-        meaning.units.iter().map(|u| u.id.clone()).collect(),
-    )?;
+    editorial::meaning::record(work.path(), claims(&meaning), vec![])?;
     assert_eq!(
         editorial::meaning::status(work.path())?,
         editorial::EditorialStatus::Accepted
+    );
+    Ok(())
+}
+
+#[test]
+fn meaning_replay_preserves_history_and_repeated_unresolved_wording_stops()
+-> Result<(), Box<dyn Error>> {
+    let work = tempfile::tempdir()?;
+    let book = source();
+    save_book(work.path().join("book.json"), &book)?;
+    chunk::build_worksheets(
+        &book,
+        &work.path().join("chunks"),
+        chunk::ChunkBudget::default(),
+    )?;
+    let manifest = editorial::meaning::sheets(work.path())?;
+    let response = vec![revayat_core::Finding::new(
+        revayat_core::Severity::Error,
+        "negation",
+        "b1",
+        "The clause needs a negative verb",
+    )];
+    let record = work.path().join("meaning/review.json");
+    assert_eq!(
+        editorial::meaning::record(work.path(), claims(&manifest), response.clone())?,
+        editorial::EditorialStatus::ChangesRequested
+    );
+    let before = fs::read(&record)?;
+    assert_eq!(
+        editorial::meaning::record(work.path(), claims(&manifest), response)?,
+        editorial::EditorialStatus::ChangesRequested
+    );
+    assert_eq!(fs::read(&record)?, before);
+    let repeated = vec![revayat_core::Finding::new(
+        revayat_core::Severity::Error,
+        "negation",
+        "b1",
+        "The same verb remains affirmative",
+    )];
+    assert_eq!(
+        editorial::meaning::record(work.path(), claims(&manifest), repeated)?,
+        editorial::EditorialStatus::Refused
+    );
+    assert_eq!(
+        editorial::meaning::status(work.path())?,
+        editorial::EditorialStatus::Refused
     );
     Ok(())
 }
@@ -355,6 +543,9 @@ fn qa_reports_untranslated_book_and_accepts_structurally_sound_target() -> Resul
         answer(&dir, sheet)?;
     }
     merge::merge_work_dir(work.path())?;
+    let merged = fs::read(work.path().join("book.json"))?;
+    assert!(merge::merge_work_dir(work.path())?.applied.is_empty());
+    assert_eq!(fs::read(work.path().join("book.json"))?, merged);
     let target = revayat_core::load_book(work.path().join("book.json"))?;
     assert!(qa::qa_check(&target).ok());
     assert!(!qa::qa_work_dir(work.path())?.ok());
@@ -380,14 +571,19 @@ fn compares_png_pixels_and_rejects_blank_or_wrong_aspect_pages() -> Result<(), B
 }
 
 #[test]
-fn doctor_json_reports_binary_target_and_available_five_formats() -> Result<(), Box<dyn Error>> {
+fn doctor_json_reports_binary_target_and_available_host_packages() -> Result<(), Box<dyn Error>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let report = serde_json::to_value(doctor::run_doctor(Some(&root)))?;
-    assert_eq!(report["version"], "3.0.0");
+    assert_eq!(report["version"], "3.5.0");
     assert_eq!(report["requires_python"], false);
     assert_eq!(
         report["manifests"].as_object().map(|value| value.len()),
-        Some(5)
+        Some(13)
+    );
+    assert!(
+        report["manifests"]
+            .as_object()
+            .is_some_and(|m| m.values().all(|v| v == true))
     );
     assert!(
         report["build_target"]

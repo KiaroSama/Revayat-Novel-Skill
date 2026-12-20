@@ -6,7 +6,7 @@ use roxmltree::Node;
 
 use crate::{
     OoxmlError,
-    opc::{Package, R, Relationship, drawing_extents},
+    opc::{Package, R, Relationship, W, child, drawing_nodes},
 };
 
 pub(crate) fn image_info(
@@ -36,7 +36,7 @@ pub(crate) fn image_info(
 }
 
 pub(crate) struct Media {
-    pub target: String,
+    pub anchor: Option<String>,
     pub bytes: Vec<u8>,
     pub sha256: String,
     pub media_type: &'static str,
@@ -53,9 +53,9 @@ pub(crate) fn resolve_drawing(
     types: &BTreeMap<String, String>,
     n: Node<'_, '_>,
 ) -> Result<Vec<Media>, OoxmlError> {
-    drawing_extents(n)?
+    drawing_nodes(n)?
         .into_iter()
-        .map(|d| {
+        .map(|(node, d)| {
             let rel = rels
                 .get(d.id)
                 .filter(|r| !r.external && r.kind == format!("{R}/image"))
@@ -71,7 +71,12 @@ pub(crate) fn resolve_drawing(
                 )));
             }
             Ok(Media {
-                target: rel.target.clone(),
+                anchor: node
+                    .ancestors()
+                    .find(|parent| parent.has_tag_name((W, "p")))
+                    .and_then(|p| child(p, W, "bookmarkStart"))
+                    .and_then(|marker| marker.attribute((W, "name")))
+                    .map(str::to_owned),
                 sha256: sha256_bytes(&bytes),
                 bytes,
                 media_type,

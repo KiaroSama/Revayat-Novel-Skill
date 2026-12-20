@@ -6,7 +6,7 @@ use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
-use walkdir::{DirEntry, WalkDir};
+use walkdir::WalkDir;
 
 pub(crate) const MAX_RECORD: u64 = 1024 * 1024;
 const MAX_FILES: usize = 20_000;
@@ -271,37 +271,13 @@ pub(crate) fn write(
     file.sync_all().at("Sync file", path)
 }
 
-fn allowed(path: &Path) -> bool {
-    let extension = path.extension().and_then(|e| e.to_str());
-    if path == Path::new("SKILL.md") {
-        return true;
-    }
-    let first = path.iter().next();
-    if first.is_some_and(|component| {
-        matches!(
-            component.to_str(),
-            Some("references" | "scripts" | "examples" | "templates" | "assets")
-        )
-    }) && extension == Some("md")
-    {
-        return true;
-    }
-    path.parent() == Some(Path::new("assets/fonts/vazirmatn"))
-        && (extension == Some("ttf") || path.file_name().is_some_and(|n| n == "OFL.txt"))
-}
-
-fn native_name(name: &str) -> bool {
-    matches!(name, "revayat-novel" | "revayat-novel.exe")
-}
-
-fn traversable(entry: &DirEntry) -> bool {
-    entry.depth() == 0 || !entry.file_name().to_string_lossy().starts_with('.')
-}
+const INVENTORY: &str = include_str!("../payload.txt");
 
 struct PayloadFile {
     path: String,
     body: Vec<u8>,
-    permissions: Permissions,
+    source: PathBuf,
+    metadata: Metadata,
 }
 
 pub(crate) struct Payload(Vec<PayloadFile>);
@@ -310,31 +286,9 @@ impl Payload {
     pub(crate) fn collect(source: &Path, bin: Option<&Path>) -> Result<Self, InstallError> {
         let mut payload = Self(Vec::new());
         let mut budget = MAX_BYTES;
-        for entry in WalkDir::new(source)
-            .follow_links(false)
-            .max_depth(32)
-            .into_iter()
-            .filter_entry(traversable)
-        {
-            let entry = entry.map_err(|_| InstallError::Payload(source.into()))?;
-            if entry.depth() == 0 || entry.file_type().is_dir() {
-                continue;
-            }
-            let path = entry
-                .path()
-                .strip_prefix(source)
-                .map_err(|_| InstallError::UnsafePath(entry.path().into()))?;
-            let binary = path.parent() == Some(Path::new("bin"))
-                && path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(native_name);
-            if (binary && bin.is_none()) || allowed(path) {
-                payload.push(entry.path(), relative(path)?, binary, &mut budget)?;
-            }
-        }
-        if !payload.0.iter().any(|file| file.path == "SKILL.md") {
-            return Err(InstallError::Payload(source.join("SKILL.md")));
+        for file in INVENTORY.lines() {
+            let path = Path::new(file);
+            payload.push(&source.join(path), relative(path)?, false, &mut budget)?;
         }
         if let Some(bin) = bin {
             let path = std::path::absolute(bin).at("Resolve", bin)?;
@@ -368,6 +322,14 @@ impl Payload {
             if !added {
                 return Err(InstallError::Payload(path));
             }
+        } else {
+            for name in ["revayat-novel", "revayat-novel.exe"] {
+                let name = format!("bin/{name}");
+                let path = source.join(&name);
+                if kind(&path)?.is_some() {
+                    payload.push(&path, name, true, &mut budget)?;
+                }
+            }
         }
         payload.0.sort_by(|a, b| a.path.cmp(&b.path));
         let mut seen = BTreeSet::new();
@@ -391,11 +353,12 @@ impl Payload {
         if self.0.len() >= MAX_FILES {
             return Err(InstallError::Payload(source.into()));
         }
-        let perms = kind(source)?
+        admit(source)?;
+        let metadata = kind(source)?
             .filter(Metadata::is_file)
-            .ok_or_else(|| InstallError::UnsafePath(source.into()))?
-            .permissions();
+            .ok_or_else(|| InstallError::Payload(source.into()))?;
         let body = read(source, *budget)?;
+        unchanged(source, &metadata)?;
         *budget -= body.len() as u64;
         if binary
             && !(if path.ends_with(".exe") {
@@ -409,7 +372,8 @@ impl Payload {
         self.0.push(PayloadFile {
             path,
             body,
-            permissions: perms,
+            source: source.into(),
+            metadata,
         });
         Ok(())
     }
@@ -423,7 +387,7 @@ impl Payload {
                 .parent()
                 .ok_or_else(|| InstallError::UnsafePath(target.clone()))?;
             ensure_dir(parent)?;
-            write(&target, &file.body, Some(file.permissions.clone()))?;
+            write(&target, &file.body, Some(file.metadata.permissions()))?;
             if read(&target, file.body.len() as u64)? != file.body {
                 return Err(InstallError::Conflict(target));
             }
@@ -433,6 +397,12 @@ impl Payload {
             sync_dir(&dir)?;
         }
         sync_dir(path)
+    }
+
+    pub(crate) fn check_sources(&self) -> Result<(), InstallError> {
+        self.0
+            .iter()
+            .try_for_each(|file| unchanged(&file.source, &file.metadata))
     }
 }
 

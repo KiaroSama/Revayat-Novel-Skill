@@ -2,7 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: ["**"]
+    tags: ["**"]
   pull_request:
   workflow_dispatch:
   workflow_call:
@@ -19,9 +20,12 @@ env:
 
 jobs:
   rust-build-and-test:
+    permissions:
+      contents: read
+      statuses: write
     name: Rust build and test (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 35
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
@@ -35,7 +39,7 @@ jobs:
         shell: pwsh
     env:
       RUST_TARGET: ${{ matrix.target }}
-      RUSTUP_TOOLCHAIN: 1.100.0-${{ matrix.target }}
+      RUSTUP_TOOLCHAIN: 1.100.1-${{ matrix.target }}
       REVAYAT_BINARY: ${{ matrix.exe }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -43,10 +47,6 @@ jobs:
           persist-credentials: false
       - name: Install the pinned target toolchain
         run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: ${{ matrix.target }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build and stage the release binary
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -56,8 +56,8 @@ jobs:
       - name: Run the target binary
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          $doctor = & "./bin/$env:REVAYAT_BINARY" doctor --json | ConvertFrom-Json
-          if ($doctor.version -ne '3.0.0' -or $doctor.build_target -cne $env:RUST_TARGET -or
+          $doctor = & "./bin/$env:REVAYAT_BINARY" doctor --verify-logo crates/revayat-cli/assets/Logo.png --json | ConvertFrom-Json
+          if ($doctor.version -ne '3.5.0' -or $doctor.build_target -cne $env:RUST_TARGET -or
               $doctor.requires_python -cne $false -or $doctor.fonts.'Vazirmatn-Regular.ttf' -cne $true) {
             throw 'The target binary did not report the expected version, target, and font.'
           }
@@ -68,8 +68,49 @@ jobs:
           path: bin/${{ matrix.exe }}
           if-no-files-found: error
       - name: Test the workspace
-        if: matrix.test
+        if: matrix.test && matrix.target != 'x86_64-unknown-linux-gnu'
         run: cargo test --workspace --locked
+      - name: Measure workspace function coverage
+        id: coverage
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ $RUNNER_OS == Linux && $RUNNER_ARCH == X64 ]]
+          tools=$(mktemp -d "$RUNNER_TEMP/coverage.XXXXXXXX")
+          trap 'rm -rf -- "$tools"' EXIT
+          rustup component add llvm-tools-preview
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' \
+              https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.4/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz \
+              -o "$tools/coverage.tar.gz"
+          printf '%s  %s\n' d01fe75620737e7319bedcee93cd3a44d312ed0c0702cff6d4ea3e1a1f98b482 \
+              "$tools/coverage.tar.gz" | sha256sum -c -
+          tar -xzf "$tools/coverage.tar.gz" -C "$tools"
+          export PATH="$tools:$PATH"
+          cargo llvm-cov --workspace --locked --no-fail-fast --json --summary-only --output-path "$tools/report.json"
+          jq -er '.data[0].totals | {functions, lines, regions}' "$tools/report.json"
+          jq -r '.data[0].files[] | [.filename, .summary.functions.covered, .summary.functions.count] | @tsv' "$tools/report.json"
+          read -r covered total < <(jq -er '.data[0].totals.functions | [.covered, .count] | @tsv' "$tools/report.json")
+          (( total > 0 && covered <= total ))
+          percent=$(awk -v n="$covered" -v d="$total" 'BEGIN {printf "%.2f%%", n*100/d}')
+          echo "Workspace function coverage: $covered of $total ($percent)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "percent=$percent" >> "$GITHUB_OUTPUT"
+          if (( 100 * covered <= 85 * total )); then
+              echo "::error::Workspace function coverage must exceed 85%"
+              exit 1
+          fi
+      - name: Publish measured coverage on main
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.coverage.outputs.percent != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PERCENT: ${{ steps.coverage.outputs.percent }}
+          RESULT: ${{ steps.coverage.outcome }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" --silent \
+            -f context=coverage -f state="$RESULT" -f description="$PERCENT" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 
   fmt-and-clippy:
     name: Rust formatting and Clippy
@@ -79,10 +120,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install 1.100.0 --profile minimal --component rustfmt --component clippy
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
@@ -102,14 +140,18 @@ jobs:
             printf 'Unexpected interpreter source files remain tracked.\n' >&2
             exit 1
           fi
-          grep -qx 'channel = "1.100.0"' rust-toolchain.toml
+          grep -qx 'channel = "1.100.1"' rust-toolchain.toml
+          git ls-files skills/revayat-novel/ | sed 's|^skills/revayat-novel/||' | LC_ALL=C sort | diff -u crates/revayat-installer/payload.txt -
+          for manifest in .devin-plugin/plugin.json .copilot-plugin/plugin.json .kimi-plugin/plugin.json .hermes-plugin/plugin.yaml .muse-plugin/plugin.json gemini-extension.json; do
+            jq -e --slurpfile ref .claude-plugin/plugin.json '.name == $ref[0].name and .version == $ref[0].version and .description == $ref[0].description' "$manifest" >/dev/null
+          done
           for manifest in .claude-plugin/plugin.json .codex-plugin/plugin.json .cursor-plugin/plugin.json .antigravity-plugin/plugin.json plugin.json; do
-            jq -e '.name == "revayat-novel" and .version == "3.0.0" and .license == "GPL-3.0-or-later" and .author.email == "Kiaro.Sama.Dev@gmail.com"' "$manifest" >/dev/null
+            jq -e '.name == "revayat-novel" and .version == "3.5.0" and .license == "GPL-3.0-or-later" and .author.email == "Kiaro.Sama.Dev@gmail.com"' "$manifest" >/dev/null
           done
           jq -e '(keys - ["$schema", "name", "version", "description", "author", "homepage", "repository", "license", "keywords", "extensions"]) == []' plugin.json >/dev/null
           jq -e '(keys - ["$schema", "name", "version", "description", "author", "homepage", "repository", "license", "keywords", "extensions", "displayName", "display_name", "disabled", "logo", "suggestedPrompts", "suggested_prompts", "skills"]) == []' .antigravity-plugin/plugin.json >/dev/null
-          for marketplace in .claude-plugin/marketplace.json .agents/plugins/marketplace.json .cursor-plugin/marketplace.json; do
-            jq -e 'any(.plugins[]; .name == "revayat-novel" and (.version // "3.0.0") == "3.0.0")' "$marketplace" >/dev/null
+          for marketplace in .muse-plugin/marketplace.json .claude-plugin/marketplace.json .agents/plugins/marketplace.json .cursor-plugin/marketplace.json; do
+            jq -e 'any(.plugins[]; .name == "revayat-novel" and (.version // "3.5.0") == "3.5.0")' "$marketplace" >/dev/null
           done
           for skill in revayat-novel persian great-russian humanizer; do
             awk -v skill="$skill" '
@@ -135,14 +177,11 @@ jobs:
   installer-smoke-linux:
     name: Installer smoke (Linux x64)
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install and verify all eight project targets
         shell: bash
         run: |
@@ -168,14 +207,11 @@ jobs:
   installer-smoke-windows:
     name: Installer smoke (Windows x64)
     runs-on: windows-2025
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install and verify all eight project targets
         shell: pwsh
         run: |
@@ -212,14 +248,11 @@ jobs:
   integration-ocr-linux:
     name: OCR integration (Linux x64)
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run ingestion tests with English and Persian OCR available
         shell: bash
         run: |
@@ -239,9 +272,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run document and pipeline tests with LibreOffice available
         shell: bash
         run: |
