@@ -11,6 +11,8 @@ pub mod notegraph;
 pub mod provenance;
 pub mod runlog;
 pub mod runstate;
+pub mod sections;
+pub use sections::{DocumentSection, Furniture, SectionKind};
 pub mod segments;
 pub mod transaction;
 

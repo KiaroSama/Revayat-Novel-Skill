@@ -34,6 +34,10 @@ pub(crate) const MAX_PAGES: usize = 20_000;
 #[path = "../tests/internal/pdf_contracts.rs"]
 mod pdf_contracts;
 
+#[path = "pdf_scan.rs"]
+mod scan;
+pub use scan::native_scan_rasters;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PdfPageSummary {
     pub page_number: u32,
@@ -135,6 +139,7 @@ struct PageContent<'a, 'dir> {
     chars: usize,
     text_area: f64,
     image_area: f64,
+    native_raster_reliable: bool,
     content: Vec<Content>,
     image_output: Option<&'a mut ImageOutput<'dir>>,
     error: Option<IngestError>,
@@ -147,21 +152,28 @@ struct ImageOutput<'a> {
 }
 
 impl Device<'_> for PageContent<'_, '_> {
-    fn draw_path(&mut self, _: &BezPath, _: DrawProps<'_>, _: &DrawMode) {}
-    fn push_clip_path(&mut self, _: &ClipPath) {}
+    fn draw_path(&mut self, _: &BezPath, _: DrawProps<'_>, _: &DrawMode) {
+        self.native_raster_reliable = false;
+    }
+    fn push_clip_path(&mut self, _: &ClipPath) {
+        self.native_raster_reliable = false;
+    }
     fn push_transparency_group(
         &mut self,
-        _: f32,
-        _: Option<SoftMask<'_>>,
-        _: BlendMode,
+        opacity: f32,
+        mask: Option<SoftMask<'_>>,
+        blend: BlendMode,
         _: bool,
         _: bool,
     ) {
+        self.native_raster_reliable &=
+            opacity == 1.0 && mask.is_none() && blend == BlendMode::Normal;
     }
     fn pop_clip(&mut self) {}
     fn pop_transparency_group(&mut self) {}
 
     fn draw_glyph_run(&mut self, run: &GlyphRun<'_, '_>, props: DrawProps<'_>, mode: &DrawMode) {
+        self.native_raster_reliable = false;
         let mut text = String::new();
         let mut first: Option<Point> = None;
         let mut last = Point::ZERO;
@@ -287,12 +299,26 @@ impl Device<'_> for PageContent<'_, '_> {
 
     fn draw_image(&mut self, img: Image<'_, '_>, props: ImageDrawProps<'_>) {
         let Image::Raster(image) = img else {
+            self.native_raster_reliable = false;
             return;
         };
-        let rect = props
-            .transform
-            .transform_rect_bbox(Rect::new(0.0, 0.0, 1.0, 1.0))
-            .intersect(self.area);
+        let placed = props.transform.transform_rect_bbox(Rect::new(
+            0.0,
+            0.0,
+            f64::from(image.width()),
+            f64::from(image.height()),
+        ));
+        let [a, b, c, d, ..] = props.transform.as_coeffs();
+        self.native_raster_reliable &= self.image_area == 0.0
+            && a > 0.0
+            && d > 0.0
+            && (b * f64::from(image.width())).abs() < 0.001
+            && (c * f64::from(image.height())).abs() < 0.001
+            && (placed.x0 - self.area.x0).abs() < 0.001
+            && (placed.y0 - self.area.y0).abs() < 0.001
+            && (placed.x1 - self.area.x1).abs() < 0.001
+            && (placed.y1 - self.area.y1).abs() < 0.001;
+        let rect = placed.intersect(self.area);
         self.image_area = self.image_area.max(rect.area());
         let Some(output) = self.image_output.as_deref_mut() else {
             return;
@@ -412,6 +438,7 @@ fn interpret<'a>(
         chars: 0,
         text_area: 0.0,
         image_area: 0.0,
+        native_raster_reliable: true,
         content: Vec::new(),
         image_output: output,
         error: None,
@@ -426,6 +453,7 @@ fn interpret<'a>(
             chars: device.chars,
             text_area: device.text_area,
             image_area: device.image_area,
+            native_raster_reliable: device.native_raster_reliable,
             content: device.content,
             image_output: None,
             error: None,
@@ -440,10 +468,22 @@ pub fn inspect_pdf(path: &Path) -> Result<PdfSummary, IngestError> {
     inspect_pdf_document(&pdf)
 }
 
+pub(crate) fn inspect_pdf_for_review(
+    path: &Path,
+) -> Result<(PdfSummary, BTreeSet<u32>), IngestError> {
+    let pdf = open(read_file(path, MAX_PDF_BYTES)?)?;
+    inspect_with_rasters(&pdf)
+}
+
 pub(crate) fn inspect_pdf_document(pdf: &Pdf) -> Result<PdfSummary, IngestError> {
+    inspect_with_rasters(pdf).map(|(summary, _)| summary)
+}
+
+fn inspect_with_rasters(pdf: &Pdf) -> Result<(PdfSummary, BTreeSet<u32>), IngestError> {
     let cache = InterpreterCache::new();
     let mut pages = Vec::new();
     let mut scanned_pages = Vec::new();
+    let mut native_rasters = BTreeSet::new();
     let (mut text_area, mut document_area) = (0.0, 0.0);
     for (index, page) in pdf.pages().iter().enumerate() {
         let (content, width_pt, height_pt) = interpret(page, &cache, None)?;
@@ -452,6 +492,9 @@ pub(crate) fn inspect_pdf_document(pdf: &Pdf) -> Result<PdfSummary, IngestError>
         let scanned = content.chars < 60 && content.image_area >= area * 0.5;
         if scanned {
             scanned_pages.push(page_number);
+            if content.native_raster_reliable {
+                native_rasters.insert(page_number);
+            }
         }
         let visible_text_area = content.text_area.min(area);
         text_area += visible_text_area;
@@ -465,12 +508,15 @@ pub(crate) fn inspect_pdf_document(pdf: &Pdf) -> Result<PdfSummary, IngestError>
             typeset_text: uses_text_margins(&content),
         });
     }
-    Ok(PdfSummary {
-        page_count: pages.len(),
-        pages,
-        text_coverage_ratio: text_area / document_area,
-        scanned_pages,
-    })
+    Ok((
+        PdfSummary {
+            page_count: pages.len(),
+            pages,
+            text_coverage_ratio: text_area / document_area,
+            scanned_pages,
+        },
+        native_rasters,
+    ))
 }
 
 fn uses_text_margins(content: &PageContent<'_, '_>) -> bool {
@@ -649,8 +695,9 @@ pub fn read_pdf(path: &Path, assets_dir: &Path) -> Result<BookDocument, IngestEr
             }
         }
         let (page_content, width, height) = interpret(page, &cache, Some(&mut images))?;
+        let geometry = typeset_geometry(width, height, uses_text_margins(&page_content))?;
         if index == 0 {
-            book.page_geometry = typeset_geometry(width, height, uses_text_margins(&page_content))?;
+            book.page_geometry = geometry;
         }
         let provenance = chapter
             .provenance
@@ -662,6 +709,7 @@ pub fn read_pdf(path: &Path, assets_dir: &Path) -> Result<BookDocument, IngestEr
             });
         }
         provenance.pages.push(PageProvenance {
+            geometry: Some(geometry),
             page_number: page_number as u32,
             source_sha256: digest.clone(),
         });

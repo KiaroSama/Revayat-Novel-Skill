@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use crate::{
     PipelineError,
-    editorial::original_units,
+    editorial::{glossary_findings, original_inventory},
     pages::check_signoff,
     units::{check_preservation, source_units},
 };
@@ -125,9 +125,9 @@ pub fn qa_work_dir(work: &Path) -> Result<QaReport, PipelineError> {
 
 pub(crate) fn qa_content(work: &Path, book: &BookDocument) -> Result<QaReport, PipelineError> {
     let mut qa = qa_check(book);
-    let originals = original_units(work)?;
+    let originals = original_inventory(work)?;
     let live = source_units(book)?;
-    if originals.is_empty() {
+    if originals.units.is_empty() {
         qa.report.add(
             Severity::Error,
             "unknown-source-coverage",
@@ -135,7 +135,15 @@ pub(crate) fn qa_content(work: &Path, book: &BookDocument) -> Result<QaReport, P
             "No source worksheets are available to check coverage",
         );
     }
-    for (id, before) in originals {
+    if let Some(binding) = &originals.prompt
+        && let Some(glossary) = crate::prompt::PromptSource::reopen(book, Some(binding))?.glossary
+    {
+        for finding in glossary_findings(book, &originals.units, &glossary)? {
+            qa.report
+                .add(Severity::Error, "worksheet-glossary", "book", finding);
+        }
+    }
+    for (id, before) in originals.units {
         let Some(after) = live.iter().find(|unit| unit.id == id) else {
             qa.report.add(
                 Severity::Error,

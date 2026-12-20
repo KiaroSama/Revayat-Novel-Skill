@@ -202,6 +202,7 @@ fn list_labels_and_page_geometry_reject_invalid_layout_values() -> TestResult {
 fn provenance_and_run_state_reject_corrupt_or_out_of_order_evidence() -> TestResult {
     let revision = sha256_bytes(b"source");
     let page = |number| PageProvenance {
+        geometry: None,
         page_number: number,
         source_sha256: revision.clone(),
     };

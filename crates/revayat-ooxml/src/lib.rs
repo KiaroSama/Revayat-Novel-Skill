@@ -3,11 +3,13 @@
 mod docqa;
 mod error;
 mod fonts;
+mod furniture;
 mod lists;
 mod media;
 mod opc;
 mod reader;
 mod render;
+mod sections;
 mod table;
 mod writer;
 

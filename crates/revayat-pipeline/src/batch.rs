@@ -60,6 +60,7 @@ fn partition(book: &BookDocument, chapter_ids: &[String], carries_title: bool) -
     shard
         .chapters
         .retain(|chapter| chapter_ids.contains(&chapter.id));
+    shard.select_sections(book);
     let mut refs = BTreeSet::new();
     for chapter in &shard.chapters {
         walk(&chapter.blocks, &mut |block| {
@@ -267,6 +268,16 @@ pub fn merge_shards(
 }
 
 fn import_partition(book: &mut BookDocument, mut shard: BookDocument) -> Result<(), PipelineError> {
+    for section in &shard.sections {
+        if section.furniture != Default::default() {
+            let original = book
+                .sections
+                .iter_mut()
+                .find(|s| s.index == section.index)
+                .ok_or_else(|| PipelineError::Workflow("unknown document section".into()))?;
+            original.furniture.clone_from(&section.furniture);
+        }
+    }
     let mut next = book
         .footnotes
         .iter()

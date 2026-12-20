@@ -3,7 +3,7 @@ use crate::{
     fonts::{self, FONT_RUN},
     media::image_info,
     opc::{self, A, CT, MAIN_TYPE, MAX_PART, PR, R, W, WP, escape},
-    render::{Relationships, Renderer, geometry, paragraph},
+    render::{Relationships, Renderer, paragraph},
 };
 use revayat_core::{Block, BookDocument, TextRun, sha256_bytes};
 use serde::Serialize;
@@ -118,37 +118,18 @@ pub fn build_docx(
     let mut main = Relationships::default();
     main.add("styles", "styles.xml", false);
     main.add("fontTable", "fontTable.xml", false);
-    let mut headers = String::new();
-    if let Some(text) = &options.header {
-        let id = main.add("header", "header1.xml", false);
-        headers.push_str(&format!(
-            r#"<w:headerReference w:type="default" r:id="{id}"/>"#
-        ));
-        xml_part(
-            &mut zip,
-            &mut types,
-            "word/header1.xml",
-            "header",
-            furniture(&writer, "hdr", text, false)?,
-        )?;
-    }
-    if options.footer.is_some() || options.page_numbers {
-        let id = main.add("footer", "footer1.xml", false);
-        headers.push_str(&format!(
-            r#"<w:footerReference w:type="default" r:id="{id}"/>"#
-        ));
-        xml_part(
-            &mut zip,
-            &mut types,
-            "word/footer1.xml",
-            "footer",
-            furniture(
-                &writer,
-                "ftr",
-                options.footer.as_deref().unwrap_or_default(),
-                options.page_numbers,
-            )?,
-        )?;
+    let mut sections = crate::sections::plan(book);
+    let section_count = sections.len();
+    if let Some(first) = sections.first_mut() {
+        if options.header.is_some() {
+            first.furniture.header.clone_from(&options.header);
+        }
+        if options.footer.is_some() {
+            first.furniture.footer.clone_from(&options.footer);
+        }
+        if book.sections.is_empty() {
+            first.furniture.footer_page = options.page_numbers;
+        }
     }
     let mut body = String::new();
     if !book.title.trim().is_empty() {
@@ -164,10 +145,40 @@ pub fn build_docx(
     if options.toc {
         body.push_str(&toc(book, &writer, &mut main)?);
     }
-    for chapter in &book.chapters {
-        writer.blocks(&mut body, &chapter.blocks, &mut main)?;
+    let mut blocks = book.chapters.iter().flat_map(|ch| &ch.blocks).enumerate();
+    let mut from = 0;
+    for (index, section) in sections.iter().enumerate() {
+        let refs = crate::furniture::write(
+            &mut zip,
+            &mut types,
+            &mut main,
+            &writer,
+            index + 1,
+            &section.furniture,
+        )?;
+        let properties = crate::sections::xml(section, &refs);
+        let mut last_start = body.len();
+        for (number, block) in blocks.by_ref().take(section.end - from) {
+            last_start = body.len();
+            if index + 1 < section_count
+                && number + 1 == section.end
+                && matches!(block, Block::PageBreak { .. })
+            {
+                body.push_str(&paragraph(
+                    &writer.bookmarked(block.id(), ""),
+                    Some("RevayatSectionPage"),
+                ));
+            } else {
+                writer.blocks(&mut body, std::slice::from_ref(block), &mut main)?;
+            }
+        }
+        if index + 1 == section_count {
+            body.push_str(&properties);
+        } else {
+            crate::sections::boundary(&mut body, last_start, &properties);
+        }
+        from = section.end;
     }
-    body.push_str(&geometry(&book.page_geometry, &headers));
     for placement in opc::NOTE_PLACEMENTS {
         let selected: Vec<_> = book
             .footnotes
@@ -284,7 +295,7 @@ pub fn build_docx(
     })
 }
 
-fn xml_part<T: std::io::Write + std::io::Seek>(
+pub(crate) fn xml_part<T: std::io::Write + std::io::Seek>(
     zip: &mut ZipWriter<T>,
     types: &mut BTreeMap<String, String>,
     name: &str,
@@ -325,7 +336,7 @@ fn styles(numbered: &str) -> String {
     out
 }
 
-fn furniture(
+pub(crate) fn furniture(
     writer: &Renderer<'_>,
     tag: &str,
     text: &str,

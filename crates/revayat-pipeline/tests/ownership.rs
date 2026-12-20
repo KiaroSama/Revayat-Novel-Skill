@@ -325,6 +325,7 @@ fn split_replies_keep_source_line_boundaries_and_reject_partial_ownership() -> T
         let worksheet = Worksheet {
             id: format!("chunk{index:04}"),
             request: format!("sheet1:{index:064}"),
+            context: None,
             units: vec![WorksheetUnit {
                 id: format!("owner#{index}"),
                 kind: revayat_core::PublishedKind::Paragraph,
@@ -349,5 +350,81 @@ fn split_replies_keep_source_line_boundaries_and_reject_partial_ownership() -> T
         merge::rejoin_units(&book, &pairs[1..])
             .is_err_and(|error| error.to_string().contains("do not cover source unit"))
     );
+    Ok(())
+}
+
+#[test]
+fn a_running_head_has_one_translation_owner_across_shards() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let work = temp.path();
+    let mut source = book();
+    for index in 1..=3 {
+        source.chapters.push(Chapter {
+            id: format!("ch{index}"),
+            index,
+            blocks: vec![paragraph(
+                &format!("para{index}"),
+                vec![run("The letter finally arrived at the house.")],
+            )],
+            ..Default::default()
+        });
+    }
+    source.sections = vec![
+        revayat_core::DocumentSection {
+            end: 2,
+            furniture: revayat_core::Furniture {
+                header: Some("Letters".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        revayat_core::DocumentSection {
+            index: 1,
+            end: 3,
+            furniture: revayat_core::Furniture {
+                footer: Some("Read on".into()),
+                footer_page: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    ];
+    let file = work.join("book.json");
+    save_book(&file, &source)?;
+    let plan = batch::plan_shards(&source, work, 60)?;
+    assert_eq!(plan.shards.len(), 3);
+    let mut dirs = Vec::new();
+    let mut owned = Vec::new();
+    for shard in plan.shards {
+        let dir = work.join(shard.work_dir);
+        let snapshot = load_book(dir.join("book.json"))?;
+        assert_eq!(snapshot.sections[0].end, 1);
+        let chunks = dir.join("chunks");
+        let manifest = chunk::build_worksheets(&snapshot, &chunks, ChunkBudget::default())?;
+        for sheet in &manifest.sheets {
+            owned.extend(
+                sheet
+                    .units
+                    .iter()
+                    .filter(|u| u.id.starts_with("section-"))
+                    .map(|u| u.id.clone()),
+            );
+            answer(&chunks, sheet)?;
+        }
+        merge::merge_work_dir(&dir)?;
+        dirs.push(dir);
+    }
+    assert_eq!(owned, ["section-0:header", "section-1:footer"]);
+    batch::merge_shards(work, &dirs)?;
+    let merged = load_book(&file)?;
+    assert_eq!(
+        merged.sections[0].furniture.header.as_deref(),
+        Some("تصویر کتاب و نامه")
+    );
+    assert_eq!(
+        merged.sections[1].furniture.footer.as_deref(),
+        Some("تصویر کتاب و نامه")
+    );
+    assert!(merged.sections[1].furniture.footer_page);
     Ok(())
 }

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Preserve Word sections and default running text. Check each boundary and use the source dimensions for mixed-size PDF pages.
+- Include optional glossary, voice and neighboring text in worksheet limits and reject replies when their inputs change.
+- Suggest illustration regions on scans. Require review and verify the native image before taking a lossless crop.
+
 ## 3.5.0
 
 - Add CPU-only and GPU-assisted scan and render processing. Compare the embedded artwork with an original PNG using `doctor --verify-logo`.

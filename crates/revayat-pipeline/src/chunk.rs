@@ -7,13 +7,16 @@ use revayat_core::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    PipelineError, storage,
+    PipelineError,
+    prompt::{PromptBinding, PromptOptions, PromptSource},
+    storage,
     units::{SourceUnit, safe_id, source_units},
 };
 
 pub const MANIFEST_FILENAME: &str = "manifest.json";
 pub const CHUNKS_DIR: &str = "chunks";
 const SOURCE_FILENAME: &str = "source.json";
+const CONTEXT_HEADER: &str = "<!-- revayat-novel: read-only context JSON follows -->";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -62,6 +65,8 @@ pub struct Worksheet {
     pub id: String,
     pub request: String,
     pub units: Vec<WorksheetUnit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
 }
 
 impl Worksheet {
@@ -74,6 +79,9 @@ impl Worksheet {
             "<!-- revayat-novel: request {} {} -->\n",
             self.id, self.request
         );
+        if let Some(context) = &self.context {
+            let _ = writeln!(out, "{CONTEXT_HEADER}\n{context}");
+        }
         for unit in &self.units {
             let _ = writeln!(out, "@@ {} {}", unit.id, kind_name(unit.kind));
             for line in unit.text.split('\n') {
@@ -90,7 +98,8 @@ impl Worksheet {
     pub fn from_markdown(text: &str) -> Result<Self, PipelineError> {
         let mut lines = text
             .split_terminator('\n')
-            .map(|line| line.strip_suffix('\r').unwrap_or(line));
+            .map(|line| line.strip_suffix('\r').unwrap_or(line))
+            .peekable();
         let Some(header) = lines
             .next()
             .and_then(|line| line.strip_prefix("<!-- revayat-novel: request "))
@@ -105,11 +114,29 @@ impl Worksheet {
                 "invalid worksheet request header".into(),
             ));
         };
-        if !revayat_core::is_safe_filename(id) || !request.starts_with("sheet1:") {
+        if !revayat_core::is_safe_filename(id)
+            || !(request.starts_with("sheet1:") || request.starts_with("sheet2:"))
+        {
             return Err(PipelineError::Worksheet(
                 "invalid worksheet identity".into(),
             ));
         }
+        let context = if lines.next_if_eq(&CONTEXT_HEADER).is_some() {
+            let context = lines.next().ok_or_else(|| {
+                PipelineError::Worksheet("invalid read-only context frame".into())
+            })?;
+            if !request.starts_with("sheet2:")
+                || !serde_json::from_str::<serde_json::Value>(context)
+                    .is_ok_and(|value| value.is_object())
+            {
+                return Err(PipelineError::Worksheet(
+                    "invalid read-only context frame".into(),
+                ));
+            }
+            Some(context.into())
+        } else {
+            None
+        };
         let mut units = Vec::<WorksheetUnit>::new();
         let mut seen = BTreeSet::new();
         let mut payload = Vec::new();
@@ -152,6 +179,7 @@ impl Worksheet {
             id: id.into(),
             request: request.into(),
             units,
+            context,
         })
     }
 }
@@ -169,6 +197,8 @@ fn kind_name(kind: PublishedKind) -> &'static str {
         PublishedKind::Heading => "heading",
         PublishedKind::Caption => "caption",
         PublishedKind::Footnote => "footnote",
+        PublishedKind::Header => "header",
+        PublishedKind::Footer => "footer",
     }
 }
 
@@ -180,6 +210,8 @@ fn parse_kind(name: &str) -> Result<PublishedKind, PipelineError> {
         "heading" => Ok(PublishedKind::Heading),
         "caption" => Ok(PublishedKind::Caption),
         "footnote" => Ok(PublishedKind::Footnote),
+        "header" => Ok(PublishedKind::Header),
+        "footer" => Ok(PublishedKind::Footer),
         _ => Err(PipelineError::Worksheet(format!(
             "unknown worksheet unit kind {name}"
         ))),
@@ -192,6 +224,8 @@ pub struct WorksheetManifest {
     pub revision: String,
     pub budget: ChunkBudget,
     pub sheets: Vec<Worksheet>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<PromptBinding>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,12 +257,21 @@ pub(crate) fn create_sheet(
     id: String,
     binding: &str,
     units: Vec<WorksheetUnit>,
+    context: Option<String>,
 ) -> Result<Worksheet, PipelineError> {
-    let bytes = serde_json::to_vec(&(&id, binding, &units))?;
+    let (version, bytes) = if let Some(context) = &context {
+        (
+            "sheet2",
+            serde_json::to_vec(&(&id, binding, &units, context))?,
+        )
+    } else {
+        ("sheet1", serde_json::to_vec(&(&id, binding, &units))?)
+    };
     Ok(Worksheet {
         id,
-        request: format!("sheet1:{}", sha256_bytes(&bytes)),
+        request: format!("{version}:{}", sha256_bytes(&bytes)),
         units,
+        context,
     })
 }
 
@@ -238,6 +281,20 @@ pub(crate) fn write_sheet(dir: &Path, sheet: &Worksheet) -> Result<(), PipelineE
         sheet.to_markdown().as_bytes(),
     )?;
     storage::write_json(&dir.join(format!("{}.json", sheet.id)), sheet)
+}
+
+pub(crate) fn check_prompt_wire(dir: &Path, sheet: &Worksheet) -> Result<(), PipelineError> {
+    let markdown = dir.join(format!("{}.md", sheet.id));
+    if storage::read(&markdown)? != sheet.to_markdown().as_bytes() {
+        return Err(PipelineError::Stale(markdown));
+    }
+    let json = markdown.with_extension("json");
+    if !serde_json::from_slice::<Worksheet>(&storage::read(&json)?)
+        .is_ok_and(|issued| &issued == sheet)
+    {
+        return Err(PipelineError::Stale(json));
+    }
+    Ok(())
 }
 
 pub(crate) fn read_reply(dir: &Path, sheet: &Worksheet) -> Result<Worksheet, PipelineError> {
@@ -262,15 +319,34 @@ fn characters(text: &str) -> usize {
     text.chars().count()
 }
 
-pub(crate) fn budget_fits(budget: ChunkBudget, units: &[WorksheetUnit]) -> bool {
-    let rendered = Worksheet {
+fn cost(units: &[WorksheetUnit], context: Option<&str>) -> (usize, usize) {
+    let mut fixture = Worksheet {
         id: "page-0000000000-00000000000000000000".into(),
         request: format!("sheet1:{:064}", 0),
         units: units.to_vec(),
+        context: context.map(str::to_owned),
+    };
+    let rendered = fixture.to_markdown();
+    let (mut chars, mut tokens) = (characters(&rendered), estimate_tokens(&rendered));
+    if context.is_some() {
+        fixture.context = None;
+        for unit in &mut fixture.units {
+            unit.text.clear();
+        }
+        let envelope = fixture.to_markdown();
+        chars += characters(&envelope);
+        tokens += estimate_tokens(&envelope);
     }
-    .to_markdown();
-    units.iter().all(|unit| !unit.text.is_empty())
-        && budget.fits(characters(&rendered), estimate_tokens(&rendered))
+    (chars, tokens)
+}
+
+pub(crate) fn budget_fits(
+    budget: ChunkBudget,
+    units: &[WorksheetUnit],
+    context: Option<&str>,
+) -> bool {
+    let (chars, tokens) = cost(units, context);
+    units.iter().all(|unit| !unit.text.is_empty()) && budget.fits(chars, tokens)
 }
 
 pub(crate) fn plain_unit(unit: &SourceUnit) -> WorksheetUnit {
@@ -284,9 +360,11 @@ pub(crate) fn plain_unit(unit: &SourceUnit) -> WorksheetUnit {
 pub(crate) fn parts(
     unit: &SourceUnit,
     budget: ChunkBudget,
+    prompt: &PromptSource,
 ) -> Result<Vec<WorksheetUnit>, PipelineError> {
     let mut candidate = plain_unit(unit);
-    if budget_fits(budget, std::slice::from_ref(&candidate)) {
+    let context = prompt.frame(std::slice::from_ref(&candidate))?;
+    if budget_fits(budget, std::slice::from_ref(&candidate), context.as_deref()) {
         return Ok(vec![candidate]);
     }
     // Reserve a full segment header even when the eventual segment index is short.
@@ -298,18 +376,15 @@ pub(crate) fn parts(
                 text: text.into(),
                 ..candidate.clone()
             }],
+            context.as_deref(),
         )
     };
-    let overhead = characters(
-        &Worksheet {
-            id: "page-0000000000-00000000000000000000".into(),
-            request: format!("sheet1:{:064}", 0),
-            units: vec![WorksheetUnit {
-                text: String::new(),
-                ..candidate.clone()
-            }],
-        }
-        .to_markdown(),
+    let (overhead_chars, overhead_tokens) = cost(
+        &[WorksheetUnit {
+            text: String::new(),
+            ..candidate.clone()
+        }],
+        context.as_deref(),
     );
     let mut parts = Vec::new();
     let mut buffer = Vec::<InlineSpan>::new();
@@ -320,8 +395,8 @@ pub(crate) fn parts(
             let markup = characters(&rendered).saturating_sub(characters(&span.text));
             let limit = budget
                 .max_chars
-                .saturating_sub(overhead)
-                .min(budget.max_tokens.saturating_sub(overhead.div_ceil(4)))
+                .saturating_sub(overhead_chars)
+                .min(budget.max_tokens.saturating_sub(overhead_tokens))
                 .saturating_sub(markup);
             if span.footnote.is_some() || span.verbatim || limit == 0 {
                 return Err(PipelineError::Budget(format!(
@@ -381,7 +456,11 @@ pub(crate) fn parts(
         .collect())
 }
 
-fn plan(book: &BookDocument, budget: ChunkBudget) -> Result<WorksheetManifest, PipelineError> {
+fn plan(
+    book: &BookDocument,
+    budget: ChunkBudget,
+    prompt: &PromptSource,
+) -> Result<WorksheetManifest, PipelineError> {
     budget.check()?;
     let revision = published_digest(book)?;
     let units = source_units(book)?;
@@ -401,18 +480,25 @@ fn plan(book: &BookDocument, budget: ChunkBudget) -> Result<WorksheetManifest, P
         {
             groups.push(std::mem::take(&mut active));
         }
-        for part in parts(unit, budget)? {
+        for part in parts(unit, budget, prompt)? {
             if !seen.insert(part.id.clone())
                 || (part.id != unit.id && owners.contains(part.id.as_str()))
             {
                 return Err(PipelineError::Duplicate(part.id));
             }
             active.push(part);
-            if !budget_fits(budget, &active) {
+            if !budget_fits(budget, &active, prompt.frame(&active)?.as_deref()) {
                 let last = active
                     .pop()
                     .ok_or_else(|| PipelineError::Budget(unit.id.clone()))?;
-                if active.is_empty() || !budget_fits(budget, std::slice::from_ref(&last)) {
+                if active.is_empty()
+                    || !budget_fits(
+                        budget,
+                        std::slice::from_ref(&last),
+                        prompt.frame(std::slice::from_ref(&last))?.as_deref(),
+                    )
+                    || !budget_fits(budget, &active, prompt.frame(&active)?.as_deref())
+                {
                     return Err(PipelineError::Budget(unit.id.clone()));
                 }
                 groups.push(std::mem::take(&mut active));
@@ -427,12 +513,16 @@ fn plan(book: &BookDocument, budget: ChunkBudget) -> Result<WorksheetManifest, P
     let sheets = groups
         .into_iter()
         .enumerate()
-        .map(|(i, units)| create_sheet(format!("chunk{:04}", i + 1), &binding, units))
+        .map(|(i, units)| {
+            let context = prompt.frame(&units)?;
+            create_sheet(format!("chunk{:04}", i + 1), &binding, units, context)
+        })
         .collect::<Result<_, _>>()?;
     Ok(WorksheetManifest {
         revision,
         budget,
         sheets,
+        prompt: prompt.binding.clone(),
     })
 }
 
@@ -441,12 +531,30 @@ pub fn build_worksheets(
     out_dir: &Path,
     budget: ChunkBudget,
 ) -> Result<WorksheetManifest, PipelineError> {
-    let new = plan(book, budget)?;
+    build_worksheets_with_prompt(book, out_dir, budget, &PromptOptions::default())
+}
+
+pub fn build_worksheets_with_prompt(
+    book: &BookDocument,
+    out_dir: &Path,
+    budget: ChunkBudget,
+    options: &PromptOptions,
+) -> Result<WorksheetManifest, PipelineError> {
+    let new = plan(book, budget, &PromptSource::build(book, options)?)?;
     storage::create_dir(out_dir)?;
     let path = out_dir.join(MANIFEST_FILENAME);
     let _guard = revayat_core::BookLock::acquire(&path)?;
     match storage::read_json::<WorksheetManifest>(&path) {
         Ok(old) if old != new => return Err(PipelineError::Stale(path)),
+        Ok(old) if old.prompt.is_some() => {
+            if load_original_source(book, out_dir)? != *book {
+                return Err(PipelineError::Stale(out_dir.join(SOURCE_FILENAME)));
+            }
+            for sheet in &old.sheets {
+                check_prompt_wire(out_dir, sheet)?;
+            }
+            return Ok(old);
+        }
         Ok(_) | Err(PipelineError::Missing(_)) => {}
         Err(error) => return Err(error),
     }
@@ -483,8 +591,19 @@ pub(crate) fn load_current(
 ) -> Result<WorksheetManifest, PipelineError> {
     let path = dir.join(MANIFEST_FILENAME);
     let manifest: WorksheetManifest = storage::read_json(&path)?;
-    if manifest != plan(book, manifest.budget)? {
+    if manifest
+        != plan(
+            book,
+            manifest.budget,
+            &PromptSource::reopen(book, manifest.prompt.as_ref())?,
+        )?
+    {
         return Err(PipelineError::Stale(path));
+    }
+    if manifest.prompt.is_some() {
+        for sheet in &manifest.sheets {
+            check_prompt_wire(dir, sheet)?;
+        }
     }
     Ok(manifest)
 }
@@ -552,6 +671,7 @@ mod tests {
                 kind: PublishedKind::Paragraph,
                 text: "Prose\n@@ literal marker paragraph\n\\@@ authorial escape paragraph".into(),
             }],
+            None,
         )?;
         let document = work.path().join(sheet.reply_filename());
         std::fs::write(&document, [0xff])?;

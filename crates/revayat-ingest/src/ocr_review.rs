@@ -7,10 +7,12 @@ use revayat_core::{Block, BookDocument, sha256_bytes};
 use serde::Deserialize;
 
 use crate::{
-    IngestError, OcrPage,
+    IngestError, OcrLayout, OcrPage, RasterBasis,
     assets::{MAX_TEXT_BYTES, paragraph, plain_run, read_file, write_new},
     error::invalid,
-    inspect_pdf, read_pdf,
+    ocr_layout::SuggestedContent,
+    pdf::{inspect_pdf_for_review, typeset_geometry},
+    read_pdf,
 };
 
 const MAX_OCR_BYTES: u64 = 128 * 1024 * 1024;
@@ -24,6 +26,8 @@ struct Sidecar {
     language: String,
     raster_dpi: f32,
     pages: Vec<OcrPage>,
+    #[serde(default)]
+    layout: Vec<OcrLayout>,
 }
 
 #[derive(Deserialize)]
@@ -45,15 +49,30 @@ struct ReviewPage {
 #[serde(tag = "role", rename_all = "snake_case", deny_unknown_fields)]
 enum ReviewedContent {
     Plate,
-    ProseOnly { paragraphs: Vec<String> },
-    Mixed { items: Vec<Region> },
+    ProseOnly {
+        paragraphs: Vec<String>,
+        #[serde(default)]
+        rejected_illustration_candidates: bool,
+    },
+    Mixed {
+        items: Vec<Region>,
+        #[serde(default)]
+        native_raster_sha256: Option<String>,
+    },
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Region {
     Paragraph(String),
-    Figure([u32; 4]),
+    Figure(ReviewedFigure),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum ReviewedFigure {
+    Bounds([u32; 4]),
+    WithCaption { bbox_px: [u32; 4], caption: String },
 }
 
 fn mixed_page(
@@ -61,6 +80,7 @@ fn mixed_page(
     page: u32,
     original: &[Block],
     items: Vec<Region>,
+    expected_raster: Option<&str>,
     assets: &mut BTreeMap<String, revayat_core::AssetRecord>,
 ) -> Result<Vec<Block>, IngestError> {
     let [
@@ -80,6 +100,12 @@ fn mixed_page(
     let asset = assets
         .get(asset_id)
         .ok_or_else(|| invalid("OCR review", "missing page raster"))?;
+    if expected_raster.is_some_and(|hash| hash != asset.sha256) {
+        return Err(invalid(
+            "OCR review",
+            "reviewed native raster differs from the extracted page raster",
+        ));
+    }
     let dir = work.join("assets");
     let bytes = read_file(&dir.join(&asset.rel_path), crate::assets::MAX_IMAGE_BYTES)?;
     if sha256_bytes(&bytes) != asset.sha256 {
@@ -90,20 +116,35 @@ fn mixed_page(
     let mut remaining = u64::from(w) * u64::from(h);
     let mut result = Vec::new();
     let mut figures = 0;
+    let mut seen = BTreeSet::new();
     for (i, item) in items.into_iter().enumerate() {
         let id = format!("p{page:04}-ocr-{i:04}");
         result.push(match item {
             Region::Paragraph(text) if !text.trim().is_empty() => {
                 paragraph(id, vec![plain_run(text)])
             }
-            Region::Figure([x, y, width, height])
-                if width > 0
-                    && height > 0
-                    && width <= w
-                    && height <= h
-                    && x <= w - width
-                    && y <= h - height =>
-            {
+            Region::Figure(figure) => {
+                let ([x, y, width, height], caption) = match figure {
+                    ReviewedFigure::Bounds(bounds) => (bounds, Vec::new()),
+                    ReviewedFigure::WithCaption { bbox_px, caption }
+                        if !caption.trim().is_empty() =>
+                    {
+                        (bbox_px, vec![plain_run(caption)])
+                    }
+                    ReviewedFigure::WithCaption { .. } => {
+                        return Err(invalid("OCR review", "empty illustration caption"));
+                    }
+                };
+                if width == 0
+                    || height == 0
+                    || width > w
+                    || height > h
+                    || x > w - width
+                    || y > h - height
+                    || !seen.insert([x, y, width, height])
+                {
+                    return Err(invalid("OCR review", "invalid or duplicate figure bounds"));
+                }
                 remaining = remaining
                     .checked_sub(u64::from(width) * u64::from(height))
                     .ok_or_else(|| invalid("OCR review", "figure area exceeds page"))?;
@@ -118,7 +159,7 @@ fn mixed_page(
                     asset_id: crop.id,
                     width_emu: width_emu * u64::from(width) / u64::from(w),
                     height_emu: height_emu * u64::from(height) / u64::from(h),
-                    caption: Vec::new(),
+                    caption,
                 }
             }
             _ => return Err(invalid("OCR review", "invalid transcript or figure bounds")),
@@ -133,6 +174,18 @@ fn mixed_page(
     Ok(result)
 }
 
+fn reviewed_native_hash<'a>(
+    layout: Option<&'a OcrLayout>,
+    supplied: Option<&'a str>,
+) -> Result<Option<&'a str>, IngestError> {
+    match layout.map(|layout| (layout.raster_basis, layout.raster_sha256.as_str())) {
+        Some((RasterBasis::NativePdfImage, hash)) if supplied.is_none_or(|supplied| supplied == hash) => Ok(Some(hash)),
+        Some((RasterBasis::NativePdfImage, _)) => Err(invalid("OCR review", "manual figure coordinates name a different native raster")),
+        Some(_) => supplied.map(Some).ok_or_else(|| invalid("OCR review", "rendered OCR coordinates require the reviewed native raster SHA-256 for a mixed page")),
+        None => Ok(supplied),
+    }
+}
+
 pub fn read_pdf_with_reviewed_ocr(
     path: &Path,
     work: &Path,
@@ -144,7 +197,8 @@ pub fn read_pdf_with_reviewed_ocr(
     let review_bytes = read_file(review_path, MAX_TEXT_BYTES)?;
     let review: Review = serde_json::from_slice(&review_bytes)?;
     let mut book = read_pdf(path, &work.join("assets"))?;
-    if sidecar.schema != "revayat-novel/ocr-sidecar@1"
+    let has_layout = sidecar.schema == "revayat-novel/ocr-sidecar@2";
+    if !(has_layout || sidecar.schema == "revayat-novel/ocr-sidecar@1" && sidecar.layout.is_empty())
         || sidecar.recognition != "tesseract-tsv"
         || sidecar.language.trim().is_empty()
         || !sidecar.raster_dpi.is_finite()
@@ -158,7 +212,8 @@ pub fn read_pdf_with_reviewed_ocr(
             "source or recognition identity differs",
         ));
     }
-    let scanned = inspect_pdf(path)?.scanned_pages;
+    let (summary, native_rasters) = inspect_pdf_for_review(path)?;
+    let scanned = &summary.scanned_pages;
     let mut decisions = BTreeMap::new();
     for page in review.pages {
         if decisions.insert(page.page_number, page.content).is_some() {
@@ -176,6 +231,33 @@ pub fn read_pdf_with_reviewed_ocr(
             "every scanned page requires one current decision",
         ));
     }
+    if has_layout
+        && (sidecar.layout.len() != sidecar.pages.len()
+            || sidecar
+                .layout
+                .iter()
+                .zip(&sidecar.pages)
+                .any(|(layout, page)| {
+                    layout.page_number != page.page_number
+                        || (layout.width_px, layout.height_px) != (page.width_px, page.height_px)
+                        || layout.raster_basis == RasterBasis::SourceImage
+                        || layout.raster_sha256.len() != 64
+                        || !layout
+                            .raster_sha256
+                            .bytes()
+                            .all(|byte| byte.is_ascii_hexdigit())
+                }))
+    {
+        return Err(invalid(
+            "OCR review",
+            "layout evidence does not match the recognition pages",
+        ));
+    }
+    let layouts: BTreeMap<_, _> = sidecar
+        .layout
+        .iter()
+        .map(|layout| (layout.page_number, layout))
+        .collect();
     let mut retained_assets = BTreeSet::new();
     let mut assets: BTreeMap<_, _> = book
         .assets
@@ -185,21 +267,52 @@ pub fn read_pdf_with_reviewed_ocr(
     for chapter in &mut book.chapters {
         let provenance = chapter
             .provenance
-            .as_ref()
+            .as_mut()
             .ok_or_else(|| invalid("OCR review", "missing PDF page provenance"))?;
         let mut blocks = Vec::new();
         let spans = chapter
             .blocks
             .split(|block| matches!(block, Block::PageBreak { .. }));
-        for (index, (page, original)) in provenance.pages.iter().zip(spans).enumerate() {
+        for (index, (page, original)) in provenance.pages.iter_mut().zip(spans).enumerate() {
             let number = page.page_number;
             if index > 0 {
                 blocks.push(Block::PageBreak {
                     id: format!("p{number:04}-break"),
                 });
             }
-            match decisions.remove(&number) {
-                Some(ReviewedContent::ProseOnly { paragraphs }) => {
+            let decision = decisions.remove(&number);
+            let layout = layouts.get(&number).copied();
+            if matches!(
+                decision,
+                Some(ReviewedContent::ProseOnly { .. } | ReviewedContent::Mixed { .. })
+            ) {
+                let geometry = summary
+                    .pages
+                    .get(number.saturating_sub(1) as usize)
+                    .ok_or_else(|| invalid("OCR review", "missing source page geometry"))?;
+                let geometry = typeset_geometry(geometry.width_pt, geometry.height_pt, true)?;
+                if number == 1 {
+                    book.page_geometry = geometry;
+                }
+                page.geometry = Some(geometry);
+            }
+            match decision {
+                Some(ReviewedContent::ProseOnly {
+                    paragraphs,
+                    rejected_illustration_candidates,
+                }) => {
+                    if !rejected_illustration_candidates
+                        && layout.is_some_and(|layout| {
+                            layout.regions.iter().any(|region| {
+                                region.content == SuggestedContent::IllustrationCandidate
+                            })
+                        })
+                    {
+                        return Err(invalid(
+                            "OCR review",
+                            "confirm the illustration suggestions on this page before accepting prose-only",
+                        ));
+                    }
                     if paragraphs.is_empty() || paragraphs.iter().any(|text| text.trim().is_empty())
                     {
                         return Err(invalid(
@@ -214,8 +327,21 @@ pub fn read_pdf_with_reviewed_ocr(
                         ));
                     }
                 }
-                Some(ReviewedContent::Mixed { items }) => {
-                    for block in mixed_page(work, number, original, items, &mut assets)? {
+                Some(ReviewedContent::Mixed {
+                    items,
+                    native_raster_sha256,
+                }) => {
+                    if !native_rasters.contains(&number) {
+                        return Err(invalid(
+                            "OCR review",
+                            "mixed review requires one upright native raster filling the source page",
+                        ));
+                    }
+                    let native_hash =
+                        reviewed_native_hash(layout, native_raster_sha256.as_deref())?;
+                    for block in
+                        mixed_page(work, number, original, items, native_hash, &mut assets)?
+                    {
                         if let Block::Image { asset_id, .. } = &block {
                             retained_assets.insert(asset_id.clone());
                         }

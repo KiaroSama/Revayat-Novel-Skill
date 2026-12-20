@@ -215,6 +215,7 @@ fn end_to_end_build_and_doc_qa_with_embedded_vazirmatn_and_log_file() {
         title: "فصل آزمایشی".into(),
         language: "fa".into(),
         page_geometry: PageGeometry::default(),
+        sections: Vec::new(),
         chapters: vec![Chapter {
             id: "ch01".into(),
             index: 1,

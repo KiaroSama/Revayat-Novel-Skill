@@ -107,33 +107,60 @@ fn reply_path(work: &Path, stage: &str) -> PathBuf {
 }
 
 pub(crate) fn original_units(work: &Path) -> Result<BTreeMap<String, String>, PipelineError> {
+    Ok(original_inventory(work)?.units)
+}
+
+pub(crate) struct OriginalInventory {
+    pub units: BTreeMap<String, String>,
+    pub prompt: Option<crate::prompt::PromptBinding>,
+}
+
+pub(crate) fn original_inventory(work: &Path) -> Result<OriginalInventory, PipelineError> {
     let book = load_book(book_path(work))?;
     let chunks = work.join(chunk::CHUNKS_DIR);
     let path = chunks.join(chunk::MANIFEST_FILENAME);
-    let sheets = match path
+    let (sheets, prompt) = match path
         .try_exists()
         .map_err(|error| crate::error::io_error("check", &path, error))?
     {
-        true => chunk::load_original(&book, &chunks)?.sheets,
+        true => {
+            let manifest = chunk::load_original(&book, &chunks)?;
+            (manifest.sheets, manifest.prompt)
+        }
         false => match pages::load_plan(work, &book) {
-            Ok(plan) => plan
-                .jobs
-                .into_iter()
-                .flat_map(|job| std::iter::once(job.sheet).chain(job.additional_sheets))
-                .collect(),
-            Err(PipelineError::Missing(_)) => return Ok(BTreeMap::new()),
+            Ok(plan) => (
+                plan.jobs
+                    .into_iter()
+                    .flat_map(|job| std::iter::once(job.sheet).chain(job.additional_sheets))
+                    .collect(),
+                plan.prompt,
+            ),
+            Err(PipelineError::Missing(_)) => {
+                return Ok(OriginalInventory {
+                    units: BTreeMap::new(),
+                    prompt: None,
+                });
+            }
             Err(error) => return Err(error),
         },
     };
+    let owners: BTreeSet<_> = source_units(&book)?
+        .into_iter()
+        .map(|unit| unit.id)
+        .collect();
     let mut groups = BTreeMap::<String, Vec<(usize, String)>>::new();
     for unit in sheets.into_iter().flat_map(|sheet| sheet.units) {
-        let owner = revayat_core::base_of(&unit.id);
+        let owner = if owners.contains(&unit.id) {
+            &unit.id
+        } else {
+            revayat_core::base_of(&unit.id)
+        };
         groups
             .entry(owner.into())
             .or_default()
             .push((revayat_core::index_of(&unit.id), unit.text));
     }
-    Ok(groups
+    let units = groups
         .into_iter()
         .map(|(id, mut parts)| {
             parts.sort_by_key(|part| part.0);
@@ -143,22 +170,34 @@ pub(crate) fn original_units(work: &Path) -> Result<BTreeMap<String, String>, Pi
             }
             (id, revayat_core::render_spans(&spans))
         })
-        .collect())
+        .collect();
+    Ok(OriginalInventory { units, prompt })
 }
 
 pub fn glossary_review(
     work: &Path,
     glossary: &revayat_persian::glossary::Glossary,
 ) -> Result<Vec<String>, PipelineError> {
+    glossary_findings(
+        &load_book(book_path(work))?,
+        &original_units(work)?,
+        glossary,
+    )
+}
+
+pub(crate) fn glossary_findings(
+    book: &BookDocument,
+    originals: &BTreeMap<String, String>,
+    glossary: &revayat_persian::glossary::Glossary,
+) -> Result<Vec<String>, PipelineError> {
     use revayat_persian::glossary::{self, MentionBlock, Translation};
 
-    let originals = original_units(work)?;
     if originals.is_empty() {
         return Err(PipelineError::Workflow(
             "glossary review requires original worksheets".into(),
         ));
     }
-    let units = source_units(&load_book(book_path(work))?)?;
+    let units = source_units(book)?;
     let current = units
         .iter()
         .map(|unit| (unit.id.as_str(), unit))

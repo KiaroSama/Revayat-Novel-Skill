@@ -35,6 +35,22 @@ cannot reconstruct empty source shape which the earlier import never recorded.
 Reimport from the preserved original into a new workspace when that fidelity is
 required, rather than inventing cells or relabeling approvals.
 
+## Sections and running text
+
+Check section breaks in the rendered Word file. The importer records each
+section's end in the body, break type, sheet dimensions, orientation, margins,
+gutter, and distances to the header and footer. The package check compares
+these values with the book, including breaks between equally sized pages.
+A PDF page that changes size starts a Word section without an extra page break.
+
+Read the default header and footer as separate translation units. A shared
+section assigns each unit to one shard. An absent reference inherits the
+previous section's text. An explicit blank clears it. Keep tabs and line breaks
+in place. A trailing PAGE field stays a field and its cached number is excluded
+from translation. The reader refuses distinct first or even page references,
+numbering restarts, and unsupported fields. Review the original when it reports
+one of these cases. Earlier imports need a fresh extraction for section data.
+
 ## Note identity and content
 
 Footnote and endnote numbers identify different namespaces. A normal note with

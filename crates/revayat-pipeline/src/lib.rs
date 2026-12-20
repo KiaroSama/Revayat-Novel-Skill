@@ -9,6 +9,7 @@ pub mod merge;
 mod page_evidence;
 mod page_jobs;
 pub mod pages;
+pub mod prompt;
 pub mod qa;
 pub mod render;
 pub mod stages;

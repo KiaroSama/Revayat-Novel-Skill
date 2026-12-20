@@ -597,3 +597,6 @@ fn namespaced_helpers_resolve_real_parts() -> Result<(), Box<dyn std::error::Err
 
 #[path = "roundtrip/damaged.rs"]
 mod damaged;
+
+#[path = "roundtrip/sections.rs"]
+mod sections;

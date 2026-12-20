@@ -6,15 +6,48 @@ use revayat_core::{BOOK_FILENAME, Finding, Severity, load_book};
 use revayat_ooxml::{BuildOptions, build_docx, check_docx};
 use revayat_pipeline::{
     batch,
-    chunk::{ChunkBudget, build_worksheets, chunk_status},
+    chunk::{ChunkBudget, build_worksheets_with_prompt, chunk_status},
     editorial::{FluencyEdit, ReviewClaims, fluency, meaning},
     merge::merge_work_dir,
     pages::{self, VisualReview},
+    prompt::PromptOptions,
     qa::qa_work_dir,
     render::{render_qa, wordrender},
     run_doctor,
     stages::{EvidenceFile, RenderEvidence, StageEvidence},
 };
+
+#[derive(Args)]
+pub struct PromptArgs {
+    /// Use the approved glossary JSON as a worksheet dependency
+    #[arg(long)]
+    glossary: Option<PathBuf>,
+    /// Use the UTF-8 voice brief as a worksheet dependency
+    #[arg(long)]
+    voice: Option<PathBuf>,
+    /// Include this many adjacent source excerpts on either side, from 0 to 3
+    #[arg(long, default_value_t = 0)]
+    neighbors: u8,
+    /// Maximum characters in the worksheet and reserved reply envelope
+    #[arg(long, default_value_t = 6000)]
+    max_chars: usize,
+}
+
+impl PromptArgs {
+    fn split(self, max_tokens: usize) -> (PromptOptions, ChunkBudget) {
+        (
+            PromptOptions {
+                glossary: self.glossary,
+                voice: self.voice,
+                neighbors: self.neighbors,
+            },
+            ChunkBudget {
+                max_chars: self.max_chars,
+                max_tokens,
+            },
+        )
+    }
+}
 
 #[derive(Subcommand)]
 pub enum ChunkCmd {
@@ -25,6 +58,8 @@ pub enum ChunkCmd {
         out: Option<PathBuf>,
         #[arg(long, default_value_t = 3500)]
         max_tokens: usize,
+        #[command(flatten)]
+        prompt: PromptArgs,
         #[arg(long)]
         json: bool,
     },
@@ -74,6 +109,8 @@ pub enum PagesCmd {
         work: PathBuf,
         #[arg(long, default_value_t = 3500)]
         max_tokens: usize,
+        #[command(flatten)]
+        prompt: PromptArgs,
     },
     /// Show page-by-page status
     Status { work: PathBuf },
@@ -260,15 +297,13 @@ pub fn run_chunk(cmd: ChunkCmd) -> Result<u8> {
             work,
             out,
             max_tokens,
+            prompt,
             json,
         } => {
             let book = load_book(work.join(BOOK_FILENAME))?;
             let out_dir = out.unwrap_or_else(|| work.join(revayat_pipeline::chunk::CHUNKS_DIR));
-            let budget = ChunkBudget {
-                max_tokens,
-                ..ChunkBudget::default()
-            };
-            let manifest = build_worksheets(&book, &out_dir, budget)?;
+            let (options, budget) = prompt.split(max_tokens);
+            let manifest = build_worksheets_with_prompt(&book, &out_dir, budget, &options)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&manifest)?);
             } else {
@@ -341,12 +376,13 @@ pub fn run_batch(cmd: BatchCmd) -> Result<u8> {
 
 pub fn run_pages(cmd: PagesCmd) -> Result<u8> {
     match cmd {
-        PagesCmd::Build { work, max_tokens } => {
-            let budget = ChunkBudget {
-                max_tokens,
-                ..ChunkBudget::default()
-            };
-            let plan = pages::build(&work, budget)?;
+        PagesCmd::Build {
+            work,
+            max_tokens,
+            prompt,
+        } => {
+            let (options, budget) = prompt.split(max_tokens);
+            let plan = pages::build_with_prompt(&work, budget, &options)?;
             println!("{}", serde_json::to_string_pretty(&plan)?);
         }
         PagesCmd::Status { work } => {

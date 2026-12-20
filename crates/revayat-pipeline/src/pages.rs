@@ -15,7 +15,10 @@ use crate::{
     PipelineError,
     chunk::{self, ChunkBudget, Worksheet},
     merge::{self, MergeReport},
-    page_evidence, page_jobs, storage,
+    page_evidence, page_jobs,
+    page_jobs::{require_scanned_review, scanned_review},
+    prompt::{PromptBinding, PromptOptions, PromptSource},
+    storage,
     units::walk,
 };
 
@@ -39,7 +42,7 @@ pub struct PageJob {
 }
 
 impl PageJob {
-    fn sheets(&self) -> impl Iterator<Item = &Worksheet> {
+    pub(crate) fn sheets(&self) -> impl Iterator<Item = &Worksheet> {
         std::iter::once(&self.sheet).chain(&self.additional_sheets)
     }
 
@@ -63,6 +66,10 @@ pub struct PagePlan {
     pub source_format: Option<SourceFormat>,
     pub budget: ChunkBudget,
     pub jobs: Vec<PageJob>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<PromptBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_source_revision: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,7 +114,9 @@ fn review_path(work: &Path, page: u32) -> PathBuf {
     work.join(PAGES_DIR).join(format!("review-{page:04}.json"))
 }
 
-fn page_books(book: &BookDocument) -> Result<BTreeMap<u32, BookDocument>, PipelineError> {
+pub(crate) fn page_books(
+    book: &BookDocument,
+) -> Result<BTreeMap<u32, BookDocument>, PipelineError> {
     let mut pages = BTreeMap::<u32, BookDocument>::new();
     for chapter in &book.chapters {
         let spans: Vec<_> = chapter
@@ -164,6 +173,7 @@ fn page_books(book: &BookDocument) -> Result<BTreeMap<u32, BookDocument>, Pipeli
         entry.get_mut().title.clone_from(&book.title);
     }
     for page in pages.values_mut() {
+        page.select_sections(book);
         let mut refs = BTreeSet::new();
         let mut assets = BTreeSet::new();
         let mut inspect = |block: &Block| {
@@ -220,11 +230,26 @@ fn source_id(book: &BookDocument) -> Result<String, PipelineError> {
             (&chapter.id, chapter.index, &chapter.provenance, blocks)
         })
         .collect();
-    Ok(sha256_bytes(&serde_json::to_vec(&(
+    let identity = (
         &book.source_sha256,
         &book.page_geometry,
         &book.assets,
         chapters,
+    );
+    if book.sections.is_empty() {
+        return Ok(sha256_bytes(&serde_json::to_vec(&identity)?));
+    }
+    let mut sections = book.sections.clone();
+    for section in &mut sections {
+        for value in [&mut section.furniture.header, &mut section.furniture.footer]
+            .into_iter()
+            .flatten()
+        {
+            value.clear();
+        }
+    }
+    Ok(sha256_bytes(&serde_json::to_vec(&(
+        "section1", identity, sections,
     ))?))
 }
 
@@ -237,6 +262,7 @@ fn make_plan(
     book: &BookDocument,
     budget: ChunkBudget,
     sources: Vec<PdfSourcePage>,
+    prompt: &PromptSource,
 ) -> Result<PagePlan, PipelineError> {
     if budget.max_chars == 0 || budget.max_tokens == 0 {
         return Err(PipelineError::Budget("limits must be positive".into()));
@@ -258,7 +284,7 @@ fn make_plan(
     for (page, subset) in pages {
         let source = page_hash(&subset)?;
         let binding = format!("{source}:{}:{}", budget.max_chars, budget.max_tokens);
-        let worksheets = page_jobs::sheets(&subset, page, &binding, budget)?;
+        let worksheets = page_jobs::sheets(&subset, page, &binding, budget, prompt)?;
         let source_pdf = sources.next();
         let ocr_review_sha256 = if source_pdf.as_ref().is_some_and(|source| source.scanned)
             && work.join("ocr_review.json").is_file()
@@ -285,39 +311,13 @@ fn make_plan(
         source_format: Some(book.source_format),
         budget,
         jobs,
+        prompt: prompt.binding.clone(),
+        prompt_source_revision: prompt
+            .binding
+            .as_ref()
+            .map(|_| published_digest(book))
+            .transpose()?,
     })
-}
-
-fn scanned_review(work: &Path, page: u32, subset: &BookDocument) -> Result<String, PipelineError> {
-    let id = format!("p{page:04}-ocr-");
-    let adopted_transcript = subset
-        .chapters
-        .iter()
-        .flat_map(|chapter| &chapter.blocks)
-        .any(|block| block.id().starts_with(&id));
-    Ok(revayat_ingest::verify_reviewed_ocr_page(
-        work,
-        &subset.source_sha256,
-        page,
-        adopted_transcript,
-    )?)
-}
-
-fn require_scanned_review(
-    work: &Path,
-    job: &PageJob,
-    subset: &BookDocument,
-) -> Result<(), PipelineError> {
-    if job.source_pdf.as_ref().is_some_and(|source| source.scanned) {
-        let current = scanned_review(work, job.page, subset)?;
-        if job.ocr_review_sha256.as_deref() != Some(current.as_str()) {
-            return Err(PipelineError::Workflow(format!(
-                "scan review is not current for page {}",
-                job.page
-            )));
-        }
-    }
-    Ok(())
 }
 
 pub(crate) fn load_plan(work: &Path, book: &BookDocument) -> Result<PagePlan, PipelineError> {
@@ -341,33 +341,7 @@ pub(crate) fn load_plan(work: &Path, book: &BookDocument) -> Result<PagePlan, Pi
     {
         return Err(PipelineError::Stale(path));
     }
-    for job in &plan.jobs {
-        let binding = format!(
-            "{}:{}:{}",
-            job.source, plan.budget.max_chars, plan.budget.max_tokens
-        );
-        if (book.source_format == SourceFormat::Pdf)
-            != job
-                .source_pdf
-                .as_ref()
-                .is_some_and(|source| source.page_number == job.page)
-            || job.unit_ids.iter().ne(job
-                .sheets()
-                .flat_map(|sheet| sheet.units.iter().map(|unit| &unit.id)))
-        {
-            return Err(PipelineError::Stale(path));
-        }
-        for (index, sheet) in job.sheets().enumerate() {
-            let expected = chunk::create_sheet(
-                page_jobs::sheet_id(job.page, index),
-                &binding,
-                sheet.units.clone(),
-            )?;
-            if *sheet != expected || !chunk::budget_fits(plan.budget, &sheet.units) {
-                return Err(PipelineError::Stale(path));
-            }
-        }
-    }
+    page_jobs::validate_worksheets(work, book, &plan)?;
     Ok(plan)
 }
 
@@ -378,15 +352,24 @@ fn workflow_lock(work: &Path) -> Result<revayat_core::BookLock, PipelineError> {
 }
 
 pub fn build(work: &Path, budget: ChunkBudget) -> Result<PagePlan, PipelineError> {
+    build_with_prompt(work, budget, &PromptOptions::default())
+}
+
+pub fn build_with_prompt(
+    work: &Path,
+    budget: ChunkBudget,
+    options: &PromptOptions,
+) -> Result<PagePlan, PipelineError> {
     let _guard = workflow_lock(work)?;
     let book = load_book(book_path(work))?;
+    let prompt = PromptSource::build(&book, options)?;
     let path = manifest_path(work);
     if path
         .try_exists()
         .map_err(|err| crate::error::io_error("check", &path, err))?
     {
         let plan = load_plan(work, &book)?;
-        if plan.budget != budget {
+        if plan.budget != budget || plan.prompt != prompt.binding {
             return Err(PipelineError::Stale(path));
         }
         for source in plan.jobs.iter().filter_map(|job| job.source_pdf.as_ref()) {
@@ -403,7 +386,7 @@ pub fn build(work: &Path, budget: ChunkBudget) -> Result<PagePlan, PipelineError
     } else {
         Vec::new()
     };
-    let plan = make_plan(work, &book, budget, sources)?;
+    let plan = make_plan(work, &book, budget, sources, &prompt)?;
     page_jobs::save_snapshot(work, &book)?;
     let mut state = RunState::load(work)?;
     for job in &plan.jobs {

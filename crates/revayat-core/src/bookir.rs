@@ -197,6 +197,8 @@ pub struct BookDocument {
     pub title: String,
     pub language: String,
     pub page_geometry: PageGeometry,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<crate::DocumentSection>,
     pub chapters: Vec<Chapter>,
     pub footnotes: Vec<Footnote>,
     pub assets: Vec<AssetRecord>,
@@ -282,6 +284,7 @@ impl BookDocument {
             title: title.into(),
             language: language.into(),
             page_geometry: PageGeometry::default(),
+            sections: Vec::new(),
             chapters: Vec::new(),
             footnotes: Vec::new(),
             assets: Vec::new(),
@@ -301,6 +304,7 @@ impl BookDocument {
             ));
         }
         self.page_geometry.validate()?;
+        self.validate_sections()?;
         let mut asset_ids = BTreeSet::new();
         let mut asset_paths = BTreeSet::new();
         for asset in &self.assets {
