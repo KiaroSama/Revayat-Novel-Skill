@@ -24,6 +24,9 @@ jobs:
     permissions:
       contents: read
       statuses: write
+      # Only the main push job can deploy the badge. Reusable workflows require the caller permission ceiling.
+      pages: write
+      id-token: write
     uses: ./.github/workflows/ci.yml
   build:
     name: Build release (${{ matrix.name }})

@@ -5,7 +5,7 @@
 <div align="center">
 
 [![CI](https://img.shields.io/github/actions/workflow/status/KiaroSama/Revayat-Novel-Skill/ci.yml?style=flat-square&color=16a34a&label=CI)](.github/workflows/ci.yml)
-[![Workspace function coverage](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.github.com%2Frepos%2FKiaroSama%2FRevayat-Novel-Skill%2Fcommits%2Fmain%2Fstatus&query=%24.statuses%5B0%5D.description&label=coverage&style=flat-square&color=047857)](https://github.com/KiaroSama/Revayat-Novel-Skill/actions/workflows/ci.yml)
+[![Workspace function coverage](https://kiarosama.github.io/Revayat-Novel-Skill/coverage.svg)](https://github.com/KiaroSama/Revayat-Novel-Skill/actions/workflows/ci.yml)
 [![Gitleaks](https://img.shields.io/github/actions/workflow/status/KiaroSama/Revayat-Novel-Skill/gitleaks.yml?style=flat-square&color=2563eb&label=Gitleaks)](.github/workflows/gitleaks.yml)
 [![License](https://img.shields.io/github/license/KiaroSama/Revayat-Novel-Skill?style=flat-square&color=4f46e5)](LICENSE)
 [![Latest Git tag](https://img.shields.io/github/v/tag/KiaroSama/Revayat-Novel-Skill?style=flat-square&color=7c3aed&label=Version)](#releases-and-tags)

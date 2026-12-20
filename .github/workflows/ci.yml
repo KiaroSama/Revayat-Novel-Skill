@@ -104,6 +104,7 @@ jobs:
               exit 1
           fi
       - name: Publish measured coverage on main
+        id: coverage_status
         if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.coverage.outputs.percent != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
@@ -115,6 +116,44 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" --silent \
             -f context=coverage -f state="$RESULT" -f description="$PERCENT" \
             -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          [[ $PERCENT =~ ^([0-9]{1,2}\.[0-9]{2}|100\.00)%$ ]]
+          case $RESULT in
+            success) color='#047857' ;;
+            failure) color='#b91c1c' ;;
+            *) exit 1 ;;
+          esac
+          mkdir "$RUNNER_TEMP/coverage-site"
+          cat > "$RUNNER_TEMP/coverage-site/coverage.svg" <<SVG
+          <svg xmlns="http://www.w3.org/2000/svg" width="126" height="20" role="img" aria-label="coverage: $PERCENT">
+            <title>coverage: $PERCENT</title>
+            <desc>Workspace function coverage at $GITHUB_SHA</desc>
+            <path fill="#555" d="M0 0h68v20H0z"/>
+            <path fill="$color" d="M68 0h58v20H68z"/>
+            <g fill="#fff" text-anchor="middle" font-family="Verdana,Arial,sans-serif" font-size="11">
+              <text x="34" y="14">coverage</text>
+              <text x="97" y="14">$PERCENT</text>
+            </g>
+          </svg>
+          SVG
+      - name: Upload the measured coverage badge
+        if: ${{ !cancelled() && steps.coverage_status.outcome == 'success' }}
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: ${{ runner.temp }}/coverage-site
+
+  coverage-badge:
+    name: Publish coverage badge
+    needs: rust-build-and-test
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+    steps:
+      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
 
   fmt-and-clippy:
     name: Rust formatting and Clippy
