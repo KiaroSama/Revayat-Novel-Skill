@@ -149,7 +149,7 @@ revayat-novel eval-score --answers "evaluation-answers.json"
 
 ## ‏⁧انتشارها و تگ‌ها⁩
 
-‏⁧وقتی تگ توضیح‌داری مثل `3.5` را در گیت منتشر کنیم، نشان `Version` خودکار از [تگ‌های گیت](https://github.com/KiaroSama/Revayat-Novel-Skill/tags) به‌روز می‌شود. بسته‌ها را از [صفحهٔ انتشارهای گیت‌هاب](https://github.com/KiaroSama/Revayat-Novel-Skill/releases) بگیرید.⁩
+‏⁧وقتی تگ توضیح‌داری مثل `3.5.1` را در گیت منتشر کنیم، نشان `Version` خودکار از [تگ‌های گیت](https://github.com/KiaroSama/Revayat-Novel-Skill/tags) به‌روز می‌شود. بسته‌ها را از [صفحهٔ انتشارهای گیت‌هاب](https://github.com/KiaroSama/Revayat-Novel-Skill/releases) بگیرید.⁩
 
 ‏⁧گردش کار انتشار، فایل‌های اجرایی را در محیط محافظت‌شدهٔ `revayat-novel-signing` در `GitHub Actions` امضا می‌کند. [راهنمای بررسی امضا](docs/signing/README.md) توضیح می‌دهد چطور امضای `Authenticode` در ویندوز، امضای `Ed25519` در لینوکس، هش‌های `SHA256SUMS.txt` و گواهی گیت‌هاب دربارهٔ منشأ ساخت را بررسی کنید.⁩
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.5.1
 
 - Preserve Word sections and default running text. Check each boundary and use the source dimensions for mixed-size PDF pages.
 - Include optional glossary, voice and neighboring text in worksheet limits and reject replies when their inputs change.
