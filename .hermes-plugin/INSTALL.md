@@ -1,4 +1,4 @@
-# Revayat Novel 3.5.0 for Hermes
+# Revayat Novel 3.5.1 for Hermes
 
 Use the standalone Agent Skills loader in Hermes. Add the four folders under
 `skills/` to the skill search path, retaining their names and relative assets.

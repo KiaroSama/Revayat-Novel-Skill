@@ -44,7 +44,7 @@ fn doctor_json_reports_zero_python_bundled_fonts_and_all_host_packages() {
         Ok(v) => v,
         Err(e) => panic!("invalid doctor json: {e}"),
     };
-    assert_eq!(report["version"], "3.5.0");
+    assert_eq!(report["version"], "3.5.1");
     assert_eq!(report["requires_python"], false);
     for font in [
         "Vazirmatn-Regular.ttf",
@@ -192,7 +192,7 @@ fn plugin_manifests_conform_to_release_contract() {
             Err(e) => panic!("parse {rel}: {e}"),
         };
         if let Some(version) = doc.get("version").and_then(Value::as_str) {
-            assert_eq!(version, "3.5.0", "manifest {rel} version mismatch");
+            assert_eq!(version, "3.5.1", "manifest {rel} version mismatch");
         }
         if let Some(plugins) = doc.get("plugins").and_then(Value::as_array) {
             assert!(!plugins.is_empty(), "marketplace {rel} has no plugins");

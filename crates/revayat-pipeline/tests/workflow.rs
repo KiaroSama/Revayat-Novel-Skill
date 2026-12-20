@@ -575,7 +575,7 @@ fn compares_png_pixels_and_rejects_blank_or_wrong_aspect_pages() -> Result<(), B
 fn doctor_json_reports_binary_target_and_available_host_packages() -> Result<(), Box<dyn Error>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let report = serde_json::to_value(doctor::run_doctor(Some(&root)))?;
-    assert_eq!(report["version"], "3.5.0");
+    assert_eq!(report["version"], "3.5.1");
     assert_eq!(report["requires_python"], false);
     assert_eq!(
         report["manifests"].as_object().map(|value| value.len()),

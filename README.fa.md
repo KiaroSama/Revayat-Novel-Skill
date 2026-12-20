@@ -7,7 +7,7 @@
 <div align="center">
 
 [![CI](https://img.shields.io/github/actions/workflow/status/KiaroSama/Revayat-Novel-Skill/ci.yml?style=flat-square&color=16a34a&label=CI)](.github/workflows/ci.yml)
-[![Workspace function coverage](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.github.com%2Frepos%2FKiaroSama%2FRevayat-Novel-Skill%2Fcommits%2Fmain%2Fstatus&query=%24.statuses%5B0%5D.description&label=coverage&style=flat-square&color=047857)](https://github.com/KiaroSama/Revayat-Novel-Skill/actions/workflows/ci.yml)
+[![Workspace function coverage](https://kiarosama.github.io/Revayat-Novel-Skill/coverage.svg)](https://github.com/KiaroSama/Revayat-Novel-Skill/actions/workflows/ci.yml)
 [![Gitleaks](https://img.shields.io/github/actions/workflow/status/KiaroSama/Revayat-Novel-Skill/gitleaks.yml?style=flat-square&color=2563eb&label=Gitleaks)](.github/workflows/gitleaks.yml)
 [![License](https://img.shields.io/github/license/KiaroSama/Revayat-Novel-Skill?style=flat-square&color=4f46e5)](LICENSE)
 [![Latest Git tag](https://img.shields.io/github/v/tag/KiaroSama/Revayat-Novel-Skill?style=flat-square&color=7c3aed&label=Version)](#releases-and-tags)
@@ -149,7 +149,7 @@ revayat-novel eval-score --answers "evaluation-answers.json"
 
 ## ‏⁧انتشارها و تگ‌ها⁩
 
-‏⁧وقتی تگ توضیح‌داری مثل `3.5` را در گیت منتشر کنیم، نشان `Version` خودکار از [تگ‌های گیت](https://github.com/KiaroSama/Revayat-Novel-Skill/tags) به‌روز می‌شود. بسته‌ها را از [صفحهٔ انتشارهای گیت‌هاب](https://github.com/KiaroSama/Revayat-Novel-Skill/releases) بگیرید.⁩
+‏⁧وقتی تگ توضیح‌داری مثل `3.5.1` را در گیت منتشر کنیم، نشان `Version` خودکار از [تگ‌های گیت](https://github.com/KiaroSama/Revayat-Novel-Skill/tags) به‌روز می‌شود. بسته‌ها را از [صفحهٔ انتشارهای گیت‌هاب](https://github.com/KiaroSama/Revayat-Novel-Skill/releases) بگیرید.⁩
 
 ‏⁧گردش کار انتشار، فایل‌های اجرایی را در محیط محافظت‌شدهٔ `revayat-novel-signing` در `GitHub Actions` امضا می‌کند. [راهنمای بررسی امضا](docs/signing/README.md) توضیح می‌دهد چطور امضای `Authenticode` در ویندوز، امضای `Ed25519` در لینوکس، هش‌های `SHA256SUMS.txt` و گواهی گیت‌هاب دربارهٔ منشأ ساخت را بررسی کنید.⁩
 
