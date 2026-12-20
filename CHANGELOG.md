@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.5.2
+
+- Map display type, body text, opening lines and emphasis to their Persian equivalents. Verify the actual fonts in the rendered copy.
+- Write spoken dialogue and direct inner speech in conversational Persian. Keep narration in the voice of the book.
+- Review translated lettering on the original artwork, including translucent areas, paper texture and optical alignment.
+
+- Require both bundled Persian writing skills for drafting and independent fluency review. Include both local guides in standalone book installations.
+
 ## 3.5.1
 
 - Preserve Word sections and default running text. Check each boundary and use the source dimensions for mixed-size PDF pages.

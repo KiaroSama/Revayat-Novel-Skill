@@ -4,9 +4,9 @@ name: Release & Sign
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to build, sign, and publish (e.g. 3.5.1)'
+        description: 'Release tag to build, sign, and publish (e.g. 3.5.2)'
         type: string
-        default: '3.5.1'
+        default: '3.5.2'
         required: true
 
 permissions: {}
@@ -65,9 +65,9 @@ jobs:
         shell: bash
         run: |
           export LC_ALL=C
-          if [[ "$TAG" != "3.5.1" ]] ||
+          if [[ "$TAG" != "3.5.2" ]] ||
              ! git check-ref-format "refs/tags/$TAG"; then
-            printf '%s\n' 'Use a version tag such as 3.5.1.' >&2
+            printf '%s\n' 'Use a version tag such as 3.5.2.' >&2
             exit 1
           fi
 
@@ -94,7 +94,7 @@ jobs:
           mkdir -p dist
           binary="dist/revayat-novel-${TAG}-${TARGET_NAME}${EXT}"
           cp "target/$RUST_TARGET/release/revayat-novel${EXT}" "$binary"
-          test "$("$binary" --version)" = "revayat-novel 3.5.1"
+          test "$("$binary" --version)" = "revayat-novel 3.5.2"
           "$binary" doctor --verify-logo crates/revayat-cli/assets/Logo.png
           if [[ "$EXT" == .exe ]]; then
             BINARY="$binary" pwsh -NoProfile -Command 'if (-not [System.Drawing.Icon]::ExtractAssociatedIcon((Resolve-Path $env:BINARY).Path)) { throw "Missing icon" }'

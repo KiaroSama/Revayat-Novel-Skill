@@ -20,7 +20,7 @@ revayat-novel fluency record <work> --claims fluency-claims.json --edits edits.j
 revayat-novel fluency status <work>
 ```
 
-Complete meaning review first. Fluency claims come from the separate fluency sheets and bind to the current meaning approval. Each proposed edit has `id` and `text`. Use an empty edits array only after a complete no-change review. Flag uncertainty separately by source unit ID. Preserve protected literals, footnote references, and locked terms in edits.
+Complete meaning review first. The fluency reviewer must read and apply both `persian` and `persian-writing` through [Writing voice](writing-voice.md). Read connected narration and dialogue across unit boundaries, then record findings against the exact unit IDs. Fluency claims come from the separate fluency sheets and bind to the current meaning approval. Each proposed edit has `id` and `text`. Use an empty edits array only after a complete no-change review. Flag uncertainty separately by source unit ID. Preserve protected literals, footnote references, and locked terms in edits.
 
 ## Apply and recheck
 

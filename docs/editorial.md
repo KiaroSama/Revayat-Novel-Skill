@@ -15,6 +15,11 @@ The manifest records the dependency files and their hashes. A changed or missing
 
 ## Meaning and fluency
 
+Every translator and fluency reviewer reads both required [Persian
+guides](../skills/revayat-novel/references/writing-voice.md) before starting.
+Review natural written narration, each character's dialogue, and humor across
+worksheet boundaries.
+
 Run `revayat-novel meaning sheets <work>` and distribute the numbered JSON files. After reviewing their source and target text, write a claims JSON file with `request` from the manifest, `sheets` containing every numbered sheet request in order, and `reviewed` listing the unit IDs that were actually read. Supply findings separately as a JSON array. An empty findings array still requires complete coverage.
 
 ```text

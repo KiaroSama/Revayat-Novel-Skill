@@ -7,7 +7,7 @@ Translate the book at `$1` into Persian using the `revayat-novel` skill and its 
 
 $ARGUMENTS
 
-Run `revayat-novel doctor` before intake. Ask before lengthy OCR, a run over roughly 200,000 source characters, or parallel subagents. Without consent, keep the workflow serial. Keep one work directory and an adjacent workflow log per book.
+Run `revayat-novel doctor` before intake. Ask before lengthy OCR, a run over roughly 200,000 source characters, or parallel subagents. Without consent, keep the workflow serial. Keep one work directory and an adjacent workflow log per book. Before drafting and before independent fluency review, have each worker read and apply both `persian` and `persian-writing` through [Writing voice](../skills/revayat-novel/references/writing-voice.md).
 
 Use `revayat-novel extract <input> --out <work>` for local files. For web novels use `revayat-novel web-import <url> --out <work>`; keep source snapshots and verify chapter order. Use `revayat-novel pages build` and `revayat-novel pages next` for PDFs, and compare each source page with its target render before `revayat-novel pages review` and `revayat-novel pages accept`. Use `revayat-novel chunk build` for pageless sources. With consent, use `revayat-novel batch plan-shards`, `revayat-novel batch merge-shards`, or `revayat-novel batch plan-books` as the workflow describes.
 

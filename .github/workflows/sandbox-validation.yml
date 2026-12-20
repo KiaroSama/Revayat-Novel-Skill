@@ -36,7 +36,7 @@ jobs:
           sandbox=(docker run --rm --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges)
           [[ "$(docker image inspect --format '{{.Config.User}}' revayat-novel:sandbox)" == '65532:65532' ]]
           "${sandbox[@]}" revayat-novel:sandbox doctor --json \
-            | jq -e '.version == "3.5.1" and .requires_python == false and (.fonts | length == 5 and all(.[]; . == true)) and all(.optional_tools[]; . == null)'
+            | jq -e '.version == "3.5.2" and .requires_python == false and (.fonts | length == 5 and all(.[]; . == true)) and all(.optional_tools[]; . == null)'
           printf '%s\n' 'این کتاب را می‌خوانم.' \
             | "${sandbox[@]}" -i revayat-novel:sandbox persian-lint --check --style
           printf '%s\n' 'این كتاب را می خوانم.' \

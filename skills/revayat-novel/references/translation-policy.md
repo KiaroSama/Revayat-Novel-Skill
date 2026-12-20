@@ -1,6 +1,8 @@
 # Translation policy
 
-Give this to every translating sub-agent, along with the worksheet.
+Give this to every translating worker along with the worksheet. Before drafting,
+each worker reads and applies both `persian` and `persian-writing` through
+[Writing voice](writing-voice.md).
 
 ## What the job is
 
@@ -71,6 +73,10 @@ Persian fiction conventionally uses guillemets:
 Keep dialogue tags natural. English `said` repeated fifty times is a
 convention of English prose; Persian tolerates some variation, but do not
 inflate every `said` into something ornate — that changes the voice.
+
+Use clear written Persian for an unmarked narrator and speakable dialogue for
+each character. Read the scene aloud across worksheet boundaries. When a phrase
+recurs as a joke or callback, choose wording that works in both places.
 
 ## Footnotes
 

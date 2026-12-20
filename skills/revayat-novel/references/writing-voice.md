@@ -1,13 +1,73 @@
-# Choose writing guidance by output language
+# Use both Persian guides
 
-Choose by the language of the editable prose. A Russian source translated into Persian uses Persian guidance. An English source translated into Persian uses Persian guidance. Keep source-language profiles for interpreting the source. Do not run a voice pass on quotations retained in their original language.
+Before drafting or independently reviewing Persian, read both bundled skills.
+In Claude Code, invoke `revayat-novel:persian` and
+`revayat-novel:persian-writing`. On hosts without named invocations, open
+`skills/persian/SKILL.md` and `skills/persian-writing/SKILL.md` relative to
+the plugin root. Follow each skill's references for the task. If an installed
+book skill has no companion folders, use both local guides below. A standalone
+installation needs no separate download.
 
-| Editable prose | Claude plugin skill | Use |
-| --- | --- | --- |
-| Persian | `revayat-novel:persian` | Use its craft guidance when drafting the translation and when reading it for fluency. |
-| English | `revayat-novel:humanizer` | Use its embedded editing guidance for requested English prose. |
-| Russian | `revayat-novel:great-russian` | Use its Russian editing guidance for requested Russian prose. |
+Give this route to every translator and fluency reviewer, including workers
+handling pages, chunks, or book shards. Every worker reads both guides before
+starting. Have workers confirm the guides used and report any unresolved voice
+choice to the coordinator by unit ID, outside the worksheet. In serial work,
+read both again at the start of the separate fluency pass.
 
-If the host exposes these skills under another name, use the corresponding bundled skill offered by the host. A standalone copy of Revayat Novel does not require them: use [translation-policy.md](translation-policy.md), [glossary-and-voice.md](glossary-and-voice.md), and [persian-typography.md](persian-typography.md) for the Persian book. For a language without a bundled match, follow the user's brief. Revayat Novel publishes books in Persian only.
+Use the guides for the language of the editable prose. A Russian or English
+source still takes the two Persian guides when the translation is Persian.
+For separate English or Russian editorial work use the respective bundled
+`humanizer` or `great-russian` skill when available. Keep quotations retained
+in their original language intact.
 
-Apply the skill to prose, not to whole worksheets, review replies, `book.json`, or finished Word files. Preserve meaning, register, protected literals, names, numbers, emphasis and note markers. Keep user-approved voice and the project's review, merge and typography rules. Submit fluency repairs through the existing review workflow and rerun the source-meaning check after substantive edits. Use Revayat Novel's typography check on the book; do not pass its structured files to a general-purpose voice helper.
+## Persian guide
+
+1. Read the source in context. Identify the narrator's register, each speaker,
+   the addressee, and the intent. Preserve every claim, action, qualification,
+   deliberate ambiguity, and shift in intensity. Keep approved names, terms,
+   dates, and numbers.
+2. Build Persian sentences from the meaning. Use idiomatic word order and
+   collocations. Where an English passive leaves the actor unnamed, use a
+   natural Persian construction that leaves the same uncertainty. Restart
+   long clauses where the rhythm calls for it. Keep emphasis over the words
+   performing the equivalent function.
+3. Preserve locked terms, protected literals, the ordered worksheet IDs,
+   note anchors, and any authored paragraph or scene transition. Read
+   [Translation policy](translation-policy.md) and keep the source and reply
+   together for the bilingual meaning check.
+
+## Dialogue and inner speech
+
+For a Persian novel, write spoken turns and direct self-talk in natural
+colloquial Persian, including unquoted thoughts in italics. Keep narration
+in written Persian. A speaker can sound polite, solemn or sarcastic in speech.
+Convey that with address, word choice and pauses. Check the pronouns, object
+markers, verb endings and contractions across the entire turn. A spoken
+opening followed by a written verb can break the voice.
+
+For example, the spoken form of «من که این را می‌دانم» can be «من که اینو
+می‌دونم». A polite reply can be «خیلی لطف کردین». Keep quoted titles,
+inscriptions, citations and narration with a single emphasized word in their
+own register. Read across page and worksheet boundaries before judging a
+turn. Preserve the emphasis on its Persian equivalent.
+
+## Persian Writing guide
+
+1. Give narration a natural written cadence suited to the source. Use a plain
+   verb where a bookish construction adds no effect. In speech, use turns
+   someone could say aloud and match each speaker's formality, forms of address,
+   hesitations, and rhythm. Reserve stiff or ceremonial diction for a voice
+   that uses it on purpose.
+2. Read complete scenes aloud, across worksheet splits. Look for inherited
+   English structure, stock phrases, and adjacent sentences that fall into
+   the same rhythm. Keep a joke's setup, pause, punch line, and callback
+   together. Let the source deliver the joke without extra explanation.
+3. Check Persian letters, half-spaces, ezafe, quotes, digits, and direction with
+   [Persian typography](persian-typography.md). A word-final «ـه» can mean
+   «است» in speech. An ezafe calls for «کتابِ من», for example. Leave protected
+   identifiers and original quotations as given. Use `revayat-novel falint
+   lint <work>` to check book mechanics.
+4. Read for fluency independently of the bilingual meaning check. Propose
+   the smallest changes that restore the effect. Submit them through the
+   [review contracts](review-contracts.md) and compare edited wording to the
+   source again before approval.

@@ -16,7 +16,7 @@
 [![Six-stage multi-agent workflow](https://img.shields.io/badge/Workflow-6--stage%20multi--agent-d97706)](#six-stage-workflow)
 [![Repository size](https://img.shields.io/github/repo-size/KiaroSama/Revayat-Novel-Skill?style=flat-square&color=ca8a04)](#repository-layout)
 [![Pure Rust](https://img.shields.io/badge/Built%20with-Pure%20Rust-ea580c)](#architecture)
-[![Four bundled skills](https://img.shields.io/badge/Skills-4%20bundled-65a30d)](skills/README.md)
+[![Five bundled skills](https://img.shields.io/badge/Skills-5%20bundled-65a30d)](skills/README.md)
 [![Support donations](https://img.shields.io/badge/Support-donations-d04a9a)](#donate)
 
 </div>
@@ -117,9 +117,10 @@ In Claude Code, add the marketplace and install the plugin:
 ```
 
 Use `/revayat-novel:translate-book` to start, `/revayat-novel:revayat-novel-resume`
-to resume, and `/revayat-novel:revayat-novel-qa` to check a candidate. The bundle
-also includes [`persian`, `great-russian`, and `humanizer` v5.0.2](skills/README.md).
-Pick the editorial skill by the language you are writing; book output is Persian.
+to resume, and `/revayat-novel:revayat-novel-qa` to check a candidate. Persian
+drafting and independent fluency review use both `persian` and `persian-writing`.
+The standalone book skill includes both local guides. See [Bundled
+skills](skills/README.md) for the full Persian, English, and Russian inventory.
 
 ## Vazirmatn font
 
@@ -137,15 +138,17 @@ Use a separate work directory per book. The
 [full workflow](skills/revayat-novel/references/multi-agent-workflow.md) gives
 stage inputs, review roles, and sign-off criteria.
 
-1. **Initial translation:** Inspect the edition, then extract or import it. Write
-   natural Persian that preserves the narrator's register and each speaker's
-   voice. Look up names, titles, and specialist terms using live publisher,
-   author, or field-specific sources. Record spelling decisions and source URLs
-   in the glossary; keep unpublished manuscript text out of public queries.
+1. **Initial translation:** Inspect the edition, then extract or import it. Read
+   both Persian guides before drafting. Write natural Persian that preserves
+   the narrator's register and each speaker's voice. Look up names, titles, and
+   specialist terms using live publisher, author, or field-specific sources.
+   Record spelling decisions and source URLs in the glossary. Keep unpublished
+   manuscript text out of public queries.
 2. **Typesetting and layout:** Merge accepted worksheets and build an RTL DOCX.
    Keep source dimensions where defined, original image bytes and aspect ratios,
    real Word footnotes and a clickable table of contents.
 3. **Independent review:** Check source meaning and Persian fluency separately.
+   Read both Persian guides before the fluency pass.
    Send all findings to the coordinator before making edits. If a second reviewer
    is unavailable, disclose that the review was a separate pass by the same agent.
 4. **Apply edits:** Merge corrected replies, keep locked terminology and inline
@@ -221,7 +224,7 @@ The book representation follows the layout-preservation idea in [BabelDOC](https
 
 ## Releases and tags
 
-When we push a new annotated tag such as `3.5.1`, the live Version badge updates automatically from [Git tags](https://github.com/KiaroSama/Revayat-Novel-Skill/tags). Download packages from [GitHub Releases](https://github.com/KiaroSama/Revayat-Novel-Skill/releases).
+When we push a new annotated tag such as `3.5.2`, the live Version badge updates automatically from [Git tags](https://github.com/KiaroSama/Revayat-Novel-Skill/tags). Download packages from [GitHub Releases](https://github.com/KiaroSama/Revayat-Novel-Skill/releases).
 
 The release workflow signs binaries in the protected `revayat-novel-signing` GitHub Actions environment. The [signature verification instructions](docs/signing/README.md) cover Windows Authenticode, Linux Ed25519, `SHA256SUMS.txt` checksums, and the GitHub build provenance attestation.
 

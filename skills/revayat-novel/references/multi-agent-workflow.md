@@ -6,13 +6,15 @@ Run `revayat-novel doctor` before intake. Record the source edition and language
 
 ## Stage 1: Initial translation
 
+Translate dialogue and direct inner speech in conversational Persian. Keep the narrator’s prose written.
+
 ‏⁧ترجمهٔ اولیه⁩
 
 **Inputs:** Source book, extracted Book IR (`book.json`), original assets, translator notes, and the approved voice brief. Use `revayat-novel extract <input> --out <work>` for local sources or `revayat-novel web-import <url> --out <work>` for a web novel. For saved chapters keep the verified source order and snapshots. Inspect extraction first; on scanned or mixed PDFs, use `revayat-novel ocr-sidecar <pdf> --out <work>` when equipped and reconcile uncertain words and missing coverage against source pages.
 
 **Role prompt:**
 
-> Translate only the supplied worksheets into Persian, using the bundled `persian` skill. Keep narration in the source's register. Write dialogue as a Persian speaker would say it, with each character's own formality, rhythm, and forms of address. Preserve ambiguity, intensity, meaning, and every source unit. Use the locked glossary and flag unresolved terms by unit ID. Echo the exact request token and ordered `@@ id kind` headers. Preserve bold and italic emphasis around the corresponding Persian phrase, including nested emphasis, while keeping note anchors, table boundaries, and verbatim spans intact. Return one complete bound reply per worksheet and send uncertainty to the coordinator separately. Do not edit `book.json` or another worker's output.
+> Before drafting, read and apply both `persian` and `persian-writing` via [Writing voice](writing-voice.md). Translate only the assigned units. Keep the narrator's register in natural written Persian. Write dialogue as a Persian speaker would say it, with each character's own formality, rhythm, and forms of address. Preserve the timing and callbacks of jokes. Carry ambiguity, intensity, meaning, and every source unit through to Persian. Use the locked glossary and flag unresolved terms by unit ID. Echo the exact request token and ordered `@@ id kind` headers. Preserve bold and italic emphasis around the corresponding Persian phrase, including nested emphasis, while keeping note anchors, table boundaries, and verbatim spans intact. Return one complete bound reply per worksheet and confirm which guides you used to the coordinator separately. Do not edit `book.json` or another worker's output.
 
 Before dispatch, use live web lookup for character names, the novel title, and specialized terminology. Start with the original publisher or author, a credited edition, or a field-specific reference as appropriate. Record each source spelling, selected Persian form, source URL, and unresolved alternatives in the glossary or its evidence log. Use `revayat-novel glossary scan` to find candidates and lock approved forms. Pass `--glossary <locked.json>`, `--voice <brief.md>`, and `--neighbors 2` as applicable to `chunk build` or `pages build`. The read-only context frame travels with the worksheet and counts toward its budget. Keep the supplied files current and preserve earlier worksheets if their inputs change. Workers translate the assigned `@@` units and leave the context frame out of their replies. If evidence is missing or authorities conflict, record the conflict and have the coordinator settle it before accepting affected replies. Keep private source text out of public searches.
 
@@ -29,9 +31,11 @@ Add a translator's note only when a reference or wordplay would otherwise be los
 
 **Output:** Complete, current page or chunk replies, glossary decisions with their sources, and any batch manifest with resolved assignments. Preserve old replies as evidence when recutting or resuming.
 
-**Pass:** Every source unit is accounted for, request identities match current inputs, terminology has no unresolved blocking choices, and the coordinator can build a complete draft. For PDFs, keep final page acceptance tied to the source/target evidence in Stage 2.
+**Pass:** Both Persian guides were used. Every source unit is accounted for, request identities match current inputs, terminology has no unresolved blocking choices, and the coordinator can build a complete draft. For PDFs, keep final page acceptance tied to the source/target evidence in Stage 2.
 
 ## Stage 2: Typesetting and layout
+
+Apply the [source font roles](docx-and-ooxml.md#source-font-roles) to the rendered edition. Check [illustrated pages](docx-and-ooxml.md#illustrated-pages) against their originals.
 
 ‏⁧صفحه‌آرایی⁩
 
@@ -39,7 +43,7 @@ Add a translator's note only when a reference or wordplay would otherwise be los
 
 **Role prompt:**
 
-> Build a review DOCX from the merged book, keeping the source section sizes, orientation, and margins. Set `w:bidi` on Persian paragraphs, logical start (`<w:jc w:val="start"/>`) for paragraph alignment, and `w:cs="Vazirmatn"` for Persian text. Embed the bundled font in the package. Preserve the original image bytes and pixel dimensions as well as the authored display dimensions where available. Keep heading hierarchy, table structure, emphasis, and real Word footnotes. Add a clickable table of contents linked to chapter headings. Verify the package and preview the layout. Record each mismatch by page, asset, or block ID and keep the rendered evidence.
+> Build a review DOCX from the merged book, keeping the source section sizes, orientation, and margins. Set `w:bidi` on Persian paragraphs, logical start (`<w:jc w:val="start"/>`) for paragraph alignment, and `w:cs="Vazirmatn"` for the default Persian face. Embed the bundled font in the package. Preserve the original image bytes and pixel dimensions as well as the authored display dimensions where available. Keep heading hierarchy, table structure, emphasis, and real Word footnotes. Add a clickable table of contents linked to chapter headings. Verify the package and preview the layout. Record each mismatch by page, asset, or block ID and keep the rendered evidence.
 
 The coordinator applies chunk replies through `revayat-novel merge <work>`. For a PDF, reuse current merged pages and run `revayat-novel pages merge` only where a page reply still needs applying. Use supported locked operations for title, author, and typography changes; never patch the Book IR directly. Run `revayat-novel falint fix` before review. Then run `revayat-novel build <work> --out <draft.docx>`. For PDFs, renew page comparison and acceptance for any changed page or render.
 
@@ -49,13 +53,15 @@ The coordinator applies chunk replies through `revayat-novel merge <work>`. For 
 
 ## Stage 3: Independent review
 
+Check dialogue and direct inner speech for written endings that sound unnatural aloud. Match font changes and emphasis to the original page.
+
 ‏⁧بازبینی مستقل⁩
 
 **Inputs:** Source and extracted units, current translated Book IR, locked glossary, voice brief, draft DOCX, and renders. Give the Persian fluency reviewer the draft without asking them to defend translation choices. Keep the source-based meaning review separate.
 
 **Role prompt:**
 
-> Compare the Persian with the source using `revayat-novel meaning` worksheets. Record omissions, additions, or shifts in sense by exact unit ID. On a separate read, use the bundled `persian` and `humanizer` skills to flag stiff dialogue, calques, and machine-like prose in `revayat-novel fluency` worksheets. Check locked terms with `revayat-novel glossary check`. Audit the draft layout against the source and the Stage 2 requirements. Record what you observed and propose targeted fixes; do not edit `book.json` or approve missing evidence.
+> Compare the Persian with the source using `revayat-novel meaning` worksheets. Record omissions, additions, or shifts in sense by exact unit ID. Before the separate fluency read, read and apply both `persian` and `persian-writing` via [Writing voice](writing-voice.md). Read connected passages across the `revayat-novel fluency` sheets. Flag bookish narration, stiff or interchangeable dialogue, English calques, and flattened jokes. Preserve deliberate formality and roughness. Check locked terms with `revayat-novel glossary check`. Audit the draft layout against the source and the Stage 2 requirements. Confirm which guides you used and propose targeted fixes. Do not edit `book.json` or approve missing evidence.
 
 Use `revayat-novel meaning sheets`, `revayat-novel meaning record`, and `revayat-novel meaning status` in that order. Record the manifest request, each sheet request, and every reviewed unit in the claims JSON described in [review-contracts.md](review-contracts.md). Fix blocking meaning findings in Stage 4 before recording final fluency approval. Once meaning passes, use `revayat-novel fluency sheets` and `revayat-novel fluency record` for a separate review bound to the current meaning approval. A no-findings review still needs complete claims. When parallel agents are unavailable, use a separate review pass and record that independence is limited.
 

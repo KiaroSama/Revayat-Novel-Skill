@@ -26,7 +26,7 @@ installer commands. `rust-toolchain.toml` and `Cargo.lock` pin the build.
 
 The original plugin formats are Claude Code, Codex, Cursor, Antigravity, and Agent
 Plugins. Keep all manifests at the same release version. Keep each YAML
-front matter field on one physical line in all four bundled `SKILL.md` files.
+front matter field on one physical line in all bundled `SKILL.md` files.
 [skills/README.md](skills/README.md) owns writing-skill versions and licenses,
 including `humanizer` v5.0.2 and the Vazirmatn v33.003 asset pack.
 
@@ -49,6 +49,8 @@ including `humanizer` v5.0.2 and the Vazirmatn v33.003 asset pack.
   and rendered evidence to the delivered revision. A new build invalidates
   old render evidence. Report unknown or unavailable coverage; it cannot
   authorize final delivery.
+- Read both [Persian guides](skills/revayat-novel/references/writing-voice.md)
+  before drafting or independently reviewing Persian book prose.
 - Ask before parallel work. Only the coordinator merges replies, changes the
   shared book, and writes the UTF-8 workflow log beside the Word file. Use
   separate work directories, glossaries, and logs for bulk books.

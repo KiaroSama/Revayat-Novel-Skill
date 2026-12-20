@@ -163,6 +163,51 @@ geometry against the current Book IR. Inspect the rendered pages for visual
 problems such as clipped text and broken joins. `doc-qa check --work` confirms
 that the exact DOCX and reviewed raster files still match the delivery record.
 
+## Source font roles
+
+Before layout, inspect representative pages and list the source font, size,
+weight, posture and purpose of each distinct text run. Check title pages,
+headings, opening capitals, body text, thoughts, credits and links. For a
+scanned or outlined heading, use the visible page as the reference. A PDF
+subset name alone cannot tell you whether the design changed.
+
+Map each role to a Persian-capable face. Prefer the source family if it
+shapes Persian correctly and permits the intended embedding. Otherwise
+choose a compatible Persian face with the same visual role. Keep Vazirmatn
+as the default. An enlarged initial can become the first connected Persian
+word. Keep italics on the translated emphasis, including a word inside
+dialogue. Do not italicize every thought just because it is colloquial.
+
+Record the role map with the book. Inspect the complex-script fonts and
+emphasis in the actual DOCX and exported PDF. Check for fallback, clipped
+dots, line shifts and lost contrasts at normal reading size. If the standard
+builder cannot reproduce a role, document the gap and validate the custom
+layout separately. Do not claim a clean native sign-off for a custom file.
+
+## Illustrated pages
+
+Keep the original assets intact in the book. For a requested lettering edit,
+work on a separate copy at the original resolution. If text is a separate
+layer, use the underlying artwork. If it is baked into an image, use the
+[Revayat Comic](https://github.com/KiaroSama/Revayat-Comic-Skill) lettering
+workflow and [Numera](https://github.com/KiaroSama/Numera-Comic-Colorizer-Skill)
+protection masks when available. Review detected regions against the source.
+Exclude faces, publisher marks, rules and any surviving artwork.
+
+1. Mask the old glyphs and their antialiased edges. Reconstruct the missing
+   detail from nearby texture. Keep the paper grain and the art visible
+   through translucent bands. Reject opaque panels and rectangular patches.
+2. Match the original angle, colors and hierarchy. Measure visible Persian ink
+   against the intended axis, such as a publisher mark or the edges of a band.
+   Use a transparent lettering layer and preserve the source drawing size.
+3. Compare decoded pixels outside the repair mask and new lettering before
+   export. Check the restored areas for ghost letters, seams and blur at 100%.
+   Inspect the rendered Word and PDF pages for clipping, drift and halos.
+4. For a flattened copy include accessible text descriptions, preserve links
+   and disclose which text is part of the image. Keep its checks separate
+   from the original-asset check. Never certify the edited copy using evidence
+   from a different build.
+
 ## A PDF of the finished book
 
 Word or LibreOffice (`soffice`) lays out the editable document for rendering. The exported PDF can have different page locations from the source or another renderer. Verify its links separately if it is part of delivery; the editable DOCX remains the book deliverable.

@@ -1,8 +1,9 @@
-# Revayat Novel 3.5.1 for Pi
+# Revayat Novel 3.5.2 for Pi
 
-Use the standalone Agent Skills loader in Pi. Add the four folders under
+Use the standalone Agent Skills loader in Pi. Add the five folders under
 `skills/` to the skill search path, retaining their names and relative assets.
 Install the signed native executable on PATH and run `revayat-novel doctor`.
-Open a new session and check that `revayat-novel` resolves before opening a book.
+Open a new session and check that `revayat-novel`, `persian`, and
+`persian-writing` resolve before opening a book.
 No startup hook or background process is required. To uninstall, remove only
 the search path or the copies you added.

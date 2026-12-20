@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "name": "revayat-novel",
-  "version": "3.5.1",
+  "version": "3.5.2",
   "description": "Translate books into Persian with a six-stage multi-agent workflow. A pure-Rust native binary builds Word files with the bundled Vazirmatn font.",
   "displayName": "Revayat Novel",
   "compat": {
@@ -21,6 +21,10 @@
       {
         "id": "persian",
         "path": "skills/persian/SKILL.md"
+      },
+      {
+        "id": "persian-writing",
+        "path": "skills/persian-writing/SKILL.md"
       },
       {
         "id": "revayat-novel",
