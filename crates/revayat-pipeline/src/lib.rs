@@ -6,9 +6,12 @@ pub mod doctor;
 pub mod editorial;
 pub mod error;
 pub mod merge;
+mod page_evidence;
+mod page_jobs;
 pub mod pages;
 pub mod qa;
 pub mod render;
+pub mod stages;
 mod storage;
 mod units;
 

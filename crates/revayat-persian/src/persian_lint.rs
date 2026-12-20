@@ -28,7 +28,7 @@ macro_rules! rx {
     ($pattern:expr) => {{
         static RX: LazyLock<Result<Regex, fancy_regex::Error>> =
             LazyLock::new(|| Regex::new(&$pattern));
-        RX.as_ref().map_err(|e| Error(e.clone()))?
+        RX.as_ref().map_err(Clone::clone)?
     }};
 }
 
@@ -471,12 +471,7 @@ fn suggest_text(text: &str, style: bool) -> Result<Vec<Suggestion>, Error> {
     if style {
         static STYLES: LazyLock<Result<Vec<Regex>, fancy_regex::Error>> =
             LazyLock::new(|| STYLE.iter().map(|(pat, _)| Regex::new(pat)).collect());
-        for (pat, (_, hint)) in STYLES
-            .as_ref()
-            .map_err(|e| Error(e.clone()))?
-            .iter()
-            .zip(STYLE)
-        {
+        for (pat, (_, hint)) in STYLES.as_ref().map_err(Clone::clone)?.iter().zip(STYLE) {
             for m in pat.find_iter(&masked) {
                 let m = m?;
                 out.push(Suggestion {

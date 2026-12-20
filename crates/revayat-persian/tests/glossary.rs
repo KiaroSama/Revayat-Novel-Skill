@@ -109,3 +109,340 @@ fn glossary_store_round_trips_persian_and_aliases() -> Result<(), Box<dyn std::e
     assert_eq!(glossary::load(&path)?, glossary);
     Ok(())
 }
+
+#[test]
+fn worksheet_glossary_prioritizes_relevant_aliases_and_marks_only_the_owned_introduction()
+-> Result<(), Box<dyn std::error::Error>> {
+    use glossary::ParentheticalPolicy::*;
+    let mut book = names();
+    book.entries[0].first_block_id = "intro".into();
+    book.entries[0].aliases.push("Miss Bennet".into());
+    let mut frequent = glossary::make_entry(9, "Netherfield", "place", 10, []);
+    frequent.later_form = " ندرفیلد ".into();
+    book.entries.push(frequent);
+    book.entries
+        .push(glossary::make_entry(10, "Mr Darcy", "person", 11, []));
+
+    let entries = glossary::entries_for_text(&book, "Lizzy and Mr Darcy went walking.", 3);
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| entry.id.as_str())
+            .collect::<Vec<_>>(),
+        ["g0001", "g0010", "g0009"]
+    );
+    let first = glossary::render_term_table(&entries, &book.policy, &["intro"]);
+    let rows: Vec<_> = first.lines().collect();
+    assert!(rows[2].contains("Netherfield") && rows[2].contains("ندرفیلد"));
+    assert!(first.contains("Lizzy → لیزی، Miss Bennet"));
+    assert!(first.contains("الیزابت بنت (Elizabeth Bennet)  ← first mention"));
+    assert!(!first.contains("Mr Darcy"));
+    let later = glossary::render_term_table(&entries, &book.policy, &["after-intro"]);
+    assert!(later.contains("الیزابت بنت") && !later.contains("first mention"));
+    assert!(glossary::render_term_table(&[], &book.policy, &[]).is_empty());
+    assert_eq!(
+        glossary::parenthetical_policy("first_mention")?,
+        FirstMention
+    );
+    assert_eq!(
+        glossary::parenthetical_policy("first_per_chapter")?,
+        FirstPerChapter
+    );
+    assert_eq!(glossary::parenthetical_policy("never")?, Never);
+    assert!(glossary::parenthetical_policy("always").is_err());
+    Ok(())
+}
+
+#[test]
+fn voice_cards_follow_aliases_and_refuse_ambiguous_or_stale_entity_ids()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut book = names();
+    let named = glossary::Voice {
+        character: "Elizabeth Bennet".into(),
+        register: "casual".into(),
+        speech_style: "short replies".into(),
+        ..Default::default()
+    };
+    let explicit = glossary::Voice {
+        character: "Lizzy".into(),
+        entry: "g0001".into(),
+        persian_policy: "جمله‌های کوتاه".into(),
+        ..Default::default()
+    };
+    let free = glossary::Voice {
+        character: "Narrator".into(),
+        register: "formal".into(),
+        speech_style: "measured".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        glossary::voice_entry(&book, &named).0,
+        Some(&book.entries[0])
+    );
+    assert!(glossary::voice_entry(&book, &free).1.is_empty());
+    book.voices.extend([named.clone(), explicit, free]);
+    let cards = glossary::render_voice_cards(&book, "**Lizzy** greeted the Narrator.")?;
+    for expected in [
+        "register: casual; short replies",
+        "register: ?; جمله‌های کوتاه",
+        "register: formal; measured",
+    ] {
+        assert!(cards.contains(expected));
+    }
+    assert!(
+        glossary::render_voice_cards(&book, "`Lizzy` https://example.test/Narrator")?.is_empty()
+    );
+
+    let mut collision = book.entries[0].clone();
+    collision.id = "g0002".into();
+    book.entries.push(collision);
+    book.voices.push(glossary::Voice {
+        entry: "missing".into(),
+        ..Default::default()
+    });
+    book.voices.push(glossary::Voice::default());
+    assert!(glossary::voice_entry(&book, &named).0.is_none());
+    let problems = glossary::voice_problems(&book);
+    assert_eq!(problems.len(), 3);
+    assert!(problems[0].contains("matches 2"));
+    assert!(problems[1].contains("missing"));
+    assert!(problems[2].contains("no character name"));
+    Ok(())
+}
+
+#[test]
+fn first_mention_respects_chapter_scope_never_policy_and_unplaceable_names()
+-> Result<(), Box<dyn std::error::Error>> {
+    use glossary::{MentionBlock, ParentheticalPolicy};
+    let mut book = names();
+    book.entries[0].first_block_id = "preferred".into();
+    book.policy.original_parenthetical = ParentheticalPolicy::FirstPerChapter;
+    let mut other = glossary::make_entry(2, "Darcy", "person", 1, []);
+    other.target = "دارسی".into();
+    other.first_form = "دارسی (Darcy)".into();
+    other.locked = true;
+    other.id.clear();
+    book.entries.push(other);
+    book.entries
+        .push(glossary::make_entry(3, "Wickham", "person", 1, []));
+    let block = |id: &str, chapter: &str, target: &str| MentionBlock {
+        id: id.into(),
+        chapter: chapter.into(),
+        target: target.into(),
+    };
+    let mut blocks = [
+        block(
+            "competing",
+            "c1",
+            "الیزابت بنت (Elizabeth Bennet) رفت.[[fn:fn0001]]",
+        ),
+        block("preferred", "c1", "الیزابت بنت برگشت."),
+        block(
+            "next",
+            "c2",
+            "الیزابت بنت آمد، ولی `دارسی` در متن نقل‌شده بود.",
+        ),
+    ];
+    let report = glossary::enforce_first_mentions(&book, &mut blocks)?;
+    assert_eq!(report.introduced["g0001"], "preferred");
+    assert_eq!(report.unplaceable, ["Darcy"]);
+    assert_eq!(report.flattened, 1);
+    assert_eq!(report.skipped, 1);
+    assert_eq!(blocks[0].target, "الیزابت بنت رفت.[[fn:fn0001]]");
+    assert!(blocks[1].target.contains("(Elizabeth Bennet)"));
+    assert!(blocks[2].target.contains("(Elizabeth Bennet)"));
+    book.policy.original_parenthetical = ParentheticalPolicy::Never;
+    let report = glossary::enforce_first_mentions(&book, &mut blocks)?;
+    assert!(report.introduced.is_empty() && report.unplaceable.is_empty());
+    assert_eq!(report.flattened, 2);
+    assert!(blocks[2].target.contains("`دارسی`"));
+    Ok(())
+}
+
+#[test]
+fn alias_obligations_allow_legacy_spellings_only_when_policy_permits_them()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut book = names();
+    let entry = &mut book.entries[0];
+    entry.aliases.extend(["Bennet".into(), "Unmapped".into()]);
+    entry.alias_targets = AliasTargets::Legacy(vec!["لیزی".into(), "".into(), "لیزی".into()]);
+    let (owed, accepted) =
+        glossary::owed_forms(entry, "Elizabeth Bennet, Lizzy, and Unmapped.", false)?;
+    assert_eq!(owed, ["Elizabeth Bennet", "Unmapped", "Lizzy"]);
+    assert_eq!(
+        accepted,
+        [
+            "الیزابت بنت",
+            "لیزی",
+            "الیزابت بنت",
+            "لیزی",
+            "الیزابت بنت",
+            "لیزی"
+        ]
+    );
+    let (owed, accepted) = glossary::owed_forms(entry, "Elizabeth Bennet", true)?;
+    assert_eq!(owed, ["Elizabeth Bennet"]);
+    assert_eq!(accepted, ["الیزابت بنت"]);
+    glossary::count_frequencies(
+        &mut book,
+        [
+            "**Elizabeth Bennet** and Lizzy",
+            "Unmapped but not SurBennet",
+        ],
+    );
+    assert_eq!(book.entries[0].frequency, 4);
+    Ok(())
+}
+
+#[test]
+fn glossary_allocation_does_not_change_proposals_on_conflicting_or_exhausted_ids()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut existing = names().entries;
+    let mut proposed = [glossary::make_entry(0, "Jane", "person", 1, [])];
+    existing[0].id = "g0040".into();
+    glossary::allocate_ids(&existing, &mut proposed)?;
+    assert_eq!(proposed[0].id, "g0041");
+    let prior = proposed.clone();
+    assert!(
+        glossary::allocate_ids(&[existing[0].clone(), existing[0].clone()], &mut proposed)
+            .is_err_and(|error| error.to_string().contains("duplicate"))
+    );
+    existing[0].id = format!("g{}", usize::MAX);
+    assert!(
+        glossary::allocate_ids(&existing, &mut proposed)
+            .is_err_and(|error| error.to_string().contains("exhausted"))
+    );
+    assert_eq!(proposed, prior);
+    Ok(())
+}
+
+#[test]
+fn glossary_store_refuses_wrong_schema_malformed_data_and_directory_targets()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("glossary.json");
+    let mut book = names();
+    book.schema = "revayat-novel/glossary@9999".into();
+    std::fs::write(&path, serde_json::to_vec(&book)?)?;
+    assert!(
+        glossary::load(&path)
+            .is_err_and(|error| error.to_string().contains("unsupported glossary schema"))
+    );
+    std::fs::write(&path, b"{")?;
+    assert!(
+        glossary::load(&path)
+            .is_err_and(|error| error.to_string().contains("invalid glossary JSON"))
+    );
+    assert!(glossary::load(dir.path()).is_err());
+    assert!(glossary::save(&names(), dir.path()).is_err());
+    assert_eq!(std::fs::read(&path)?, b"{");
+    Ok(())
+}
+
+#[test]
+fn scanner_classifies_places_and_speakers_inside_long_context_without_counting_openers()
+-> Result<(), Box<dyn std::error::Error>> {
+    let source = format!(
+        "Then she walked {} in London and waited. Then she said London was quiet. Once more they stood in London. We heard Rowan said {}. They returned Rowan's letter. Then they went home.",
+        "past the shops and into the streets ".repeat(5),
+        "something about the shops and yesterday's news ".repeat(5),
+    );
+    let entries = glossary::scan([("opening", source.as_str())], 2, 10)?;
+    assert!(entries.iter().any(|entry| entry.source == "London"
+        && entry.category == "place"
+        && entry.frequency == 3));
+    assert!(entries.iter().any(|entry| entry.source == "Rowan"
+        && entry.category == "person"
+        && entry.frequency == 2));
+    assert!(!entries.iter().any(|entry| entry.source == "Then"));
+    Ok(())
+}
+
+#[test]
+fn legacy_entry_fields_load_without_losing_alternative_spellings()
+-> Result<(), Box<dyn std::error::Error>> {
+    let work = tempfile::tempdir()?;
+    let path = work.path().join("glossary.json");
+    let mut stored = serde_json::to_value(glossary::new_glossary())?;
+    stored["entries"] = serde_json::json!([{
+        "id": "g0004", "term": "Sofia", "translation": "سوفیا",
+        "variants": ["Sophia"], "alias_targets": ["صوفیا"], "locked": true
+    }]);
+    std::fs::write(&path, serde_json::to_vec(&stored)?)?;
+    let parsed = glossary::load(&path)?;
+    let entry = glossary::lookup(&parsed, "sophia")
+        .next()
+        .ok_or("missing legacy alias")?;
+    assert_eq!(
+        (
+            entry.id.as_str(),
+            entry.category.as_str(),
+            entry.gender.as_str()
+        ),
+        ("g0004", "unknown", "unknown")
+    );
+    assert_eq!(glossary::canonical(entry), "سوفیا");
+    assert_eq!(glossary::alias_accepted(entry), ["صوفیا"]);
+    assert_eq!(glossary::alias_map(entry).count(), 0);
+    glossary::save(&parsed, &path)?;
+    let current: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    assert_eq!(current["entries"][0]["source"], "Sofia");
+    assert!(current["entries"][0].get("term").is_none());
+    assert_eq!(glossary::load(&path)?, parsed);
+    Ok(())
+}
+
+#[test]
+fn chapter_lookup_maps_visible_table_cells_and_note_bodies_to_their_chapter()
+-> Result<(), Box<dyn std::error::Error>> {
+    use revayat_core::{
+        Block, BookDocument, Chapter, Footnote, SourceFormat, TableCell, TableRow, TextRun,
+        sha256_bytes,
+    };
+    let text = |id: &str, text: &str, note: Option<&str>| Block::Paragraph {
+        id: id.into(),
+        runs: vec![TextRun {
+            text: text.into(),
+            footnote_ref: note.map(str::to_owned),
+            ..Default::default()
+        }],
+        style: None,
+        align: None,
+        rtl: false,
+    };
+    let mut book = BookDocument::new(SourceFormat::Docx, sha256_bytes(b"source"), "Book", "en");
+    book.chapters.push(Chapter {
+        id: "c1".into(),
+        title: "Chapter".into(),
+        blocks: vec![Block::Table {
+            id: "table".into(),
+            rows: vec![TableRow {
+                cells: vec![TableCell {
+                    blocks: vec![
+                        text("visible-cell", "Entry", Some("fn0001")),
+                        text("blank", "  ", None),
+                    ],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        }],
+        ..Default::default()
+    });
+    book.footnotes.push(Footnote {
+        id: "fn0001".into(),
+        number: 1,
+        origin_chapter: Some("c1".into()),
+        anchor_block: Some("visible-cell".into()),
+        blocks: vec![text("note-body", "A source note.", None)],
+        ..Default::default()
+    });
+    book.validate()?;
+    let map = glossary::chapters_by_block(&book);
+    assert_eq!(
+        map.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["c1", "note-body", "visible-cell"]
+    );
+    assert!(map.values().all(|owner| owner == "c1"));
+    Ok(())
+}

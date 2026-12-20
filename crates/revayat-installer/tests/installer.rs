@@ -18,7 +18,11 @@ impl Fixture {
         let base = root.join("project with spaces");
         let source = root.join("payload");
         fs::create_dir(&base)?;
-        fs::create_dir_all(source.join("references"))?;
+        for member in include_str!("../payload.txt").lines() {
+            let target = source.join(member);
+            fs::create_dir_all(target.parent().ok_or("missing payload parent")?)?;
+            fs::write(target, b"fixture")?;
+        }
         fs::write(source.join("SKILL.md"), b"first")?;
         fs::write(
             source.join("references/multi-agent-workflow.md"),
@@ -140,6 +144,7 @@ fn native_binaries_and_vendored_fonts_are_included() -> Result<(), Box<dyn Error
     }
     fs::write(f.source.join("bin/local-secret.txt"), b"excluded")?;
     fs::write(f.source.join("references/.env"), b"excluded")?;
+    fs::write(f.source.join("references/private-draft.md"), b"excluded")?;
     let result = install(f.options(Agent::Cursor, Scope::Project, false))?;
     let dest = &result.destinations[0];
     for file in [
@@ -168,6 +173,21 @@ fn native_binaries_and_vendored_fonts_are_included() -> Result<(), Box<dyn Error
     }
     assert!(!dest.join("bin/local-secret.txt").exists());
     assert!(!dest.join("references/.env").exists());
+    assert!(!dest.join("references/private-draft.md").exists());
+    Ok(())
+}
+
+#[test]
+fn incomplete_payload_preserves_a_previous_installation() -> Result<(), Box<dyn Error>> {
+    let f = Fixture::new()?;
+    let old = install(f.options(Agent::Claude, Scope::Project, false))?;
+    fs::write(f.source.join("SKILL.md"), b"replacement")?;
+    fs::remove_file(f.source.join("references/multi-agent-workflow.md"))?;
+    assert!(matches!(
+        install(f.options(Agent::Claude, Scope::Project, true)),
+        Err(InstallError::Payload(_))
+    ));
+    assert_eq!(fs::read(old.destinations[0].join("SKILL.md"))?, b"first");
     Ok(())
 }
 
@@ -383,3 +403,6 @@ fn installer_does_not_mutate_when_os_lock_is_held() -> Result<(), Box<dyn Error>
     assert!(install(f.options(Agent::Claude, Scope::Project, false))?.committed);
     Ok(())
 }
+
+#[path = "installer/recovery.rs"]
+mod recovery;

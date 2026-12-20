@@ -2,7 +2,9 @@ name: Gitleaks
 
 on:
   push:
-    branches: [main]
+    branches: ["**"]
+    tags: ["**"]
+  workflow_call:
   pull_request:
     types: [opened, synchronize, reopened, edited]
   workflow_dispatch:

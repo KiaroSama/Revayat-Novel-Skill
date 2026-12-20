@@ -1,119 +1,45 @@
 # Review evidence and delivery
 
-Read this before meaning or fluency review, after a refusal, and when resuming an
-older work directory. A review certifies only the source and published text it
-actually examined. Structural checks and benchmark matches cannot certify meaning.
+Read this before meaning or fluency review, after a refusal, and when resuming an older work directory. A review covers the revision and units the reviewer actually examined. Structural checks and benchmark matches cannot certify meaning.
 
-## Requests and complete replies
+## Make complete review claims
 
-Each sheet has an ordered ownership list and one request token. Recording checks
-the exact sheet enumeration, ownership and request keys, live inventory, counts,
-rubric, revision and complete rendered question. Every required reply must exist.
-An omitted sheet, unknown schema or unreadable prerequisite refuses approval.
+Run `revayat-novel meaning sheets <work>` and read the manifest and the numbered JSON sheets. Each sheet has a distinct request token and an ordered list of units. Compare the full source and target, and write a claims JSON object with:
 
-Echo exactly one review request line. Meaning findings use `?? id rubric` followed
-by an argument; fluency edits use `++ id rubric` followed by replacement Persian.
-End with exactly one `!! reviewed sheet_NNNN` claim for that sheet. A no-findings
-review still echoes the request and makes the claim. No control records follow it.
+- `request` from the manifest
+- `sheets` containing each numbered sheet request in order
+- `reviewed` containing the unit IDs actually examined
 
-Every control-looking line is parsed or rejected. In payload, put one backslash
-before a literal line beginning `??`, `++`, `!!`, `@@`, `~` plus whitespace
-(including a tab), or this skill's own HTML comment prefix, even with zero spaces
-or tabs after `<!--`. Escape an existing escape again; reading removes exactly one layer.
-Ordinary diagnostic prose and unrelated HTML comments remain payload.
+Write findings separately as a JSON array. A finding needs `severity` (`error` or `warning`), `code`, `unit`, and `detail`. Keep the issue code stable for the same problem through repairs. A no-findings review still needs complete claims and an empty findings array.
 
-## Current complete visual evidence
+```text
+revayat-novel meaning record <work> --claims meaning-claims.json --findings findings.json
+revayat-novel meaning status <work>
+revayat-novel fluency sheets <work>
+revayat-novel fluency record <work> --claims fluency-claims.json --edits edits.json
+revayat-novel fluency status <work>
+```
 
-Acceptance rechecks live worksheet dependencies, including glossary voice, aliases
-and neighbour context, before writing accepted state. Zero-unit structural pages
-need no fabricated translation response. Authored structure is included in the
-`page5`, `page-request2` and `units5` digest formulas; legacy approvals require
-rebuilding/revalidation and are never relabeled as current.
+Complete meaning review first. Fluency claims come from the separate fluency sheets and bind to the current meaning approval. Each proposed edit has `id` and `text`. Use an empty edits array only after a complete no-change review. Flag uncertainty separately by source unit ID. Preserve protected literals, footnote references, and locked terms in edits.
 
-Each converter invocation uses fresh staging. Old PDFs and cache stamps survive
-failed conversion; only fresh readable output is promoted. Expected raster sheets
-stay ordered even when a current render fails. Missing current sheets make visual
-approval and delivery unverified; an old PNG or all-yes answer cannot replace them.
+## Apply and recheck
 
-## Explicit review states
+Use `revayat-novel fluency apply <work>` for recorded edits. It checks the live proposal and meaning approval under the book lock. Rerun it after an interruption to reconcile the pending application. If it reports a conflict, inspect the retained book, review, and journal before making further changes.
 
-| Fluency state | Meaning | Delivery |
-| --- | --- | --- |
-| `proposed` | Valid proposals await application | Blocked |
-| `applied` | Changes and their resulting revision are recorded | Requires a fresh meaning approval |
-| `approved-no-change` | Complete review with no edits | Requires matching current meaning approval |
-| `refused` | Exhausted, oscillating or stalled proposals retained as evidence | Blocked |
+New text, typography, metadata, or layout can change the published revision. Set these before the approval you intend to use for delivery, and obtain fresh meaning and fluency approval after changes. Keep the previous review records and the source snapshot. Older requests and approvals require new evidence.
 
-Missing, malformed, stale, unsupported and recovery-pending evidence is also
-blocked. An empty edit list alone never approves anything. Apply, status and final
-signoff use the same state decision. Application checks the proposal and its
-meaning prerequisites inside the book lock and preserves a concurrently replaced
-proposal instead of overwriting it.
+Meaning review carries unresolved error findings across revisions. Recording the same review again does not spend a repair attempt. Repeated unresolved wording, oscillation, and exhausted repair attempts produce a refusal. Diagnose the finding and record a complete new review with evidence for its resolution before advancing.
 
-## Repair history and archives
+## Check the exact delivered file
 
-A bound request/response event is recorded once. Repeating an identical record is
-a byte-preserving no-op. Several arguments for one unit and rubric in the same
-event count as one attempt; their actual arguments remain in the history.
+Record separate evidence for `initial_translation`, `typesetting_layout`, `independent_review`, `apply_edits`, `recheck_and_repair`, and `final_review_delivery`, in that order. Use the current `revision` from the editorial manifest in every stage file. Each JSON file has `stage`, `revision`, `document`, `rendering`, and `reviewed_pages`. A file entry contains its absolute `path` and lowercase `sha256`. Use `null` for inapplicable files and an empty array when the stage does not review rendered pages.
 
-Changing unresolved wording spends the existing issue's budget. Repeating an
-argument without a repair and returning to a rejected wording have distinct
-refusals. A complete clean review can close an episode; a malformed or partial
-review cannot. Read the escalation arguments before changing a glossary or voice
-decision. Never clear a sidecar to regain a budget.
+Record stages with `revayat-novel pages record-stage <work> <evidence.json>`. Typesetting and both visual stages require a checked DOCX in `document`. Independent review and subsequent stages require the current meaning and fluency records.
 
-Regeneration archives each reply under its own request token and a unique
-generation directory. `identity.json` records its hash, stage, sheet and the old
-revision when the previous manifest proves that association. An unbound response
-keeps unknown provenance; the new revision is never assigned to the old reply.
+Run `revayat-novel render-qa <candidate.docx> --out <render-dir>` for the candidate. Copy the `document` entry in `render-evidence.json` into the visual stage evidence. Set `rendering` to the path and hash of that report. Open every PNG before recording its hash in `reviewed_pages`, in report order. Use `revayat-novel doc-qa review <candidate.docx> --work <work> --evidence <evidence.json>` to record either visual stage. Then run `revayat-novel doc-qa check <candidate.docx> --work <work>` and `revayat-novel qa check <work>` for final delivery.
 
-Translator notes have no source text. Their original submitted wording is
-provenance, while review and repair lineage use the actual anchor and source
-context. Rewriting a translator's note cannot create a new source or reset its
-repair budget. One note supports one occurrence on each source/target side;
-literal marker examples are not occurrences.
+For PDF sources, preview and render each source-page job with `pages preview` and `pages render`. Inspect the source and target sheets before using `pages review` and `pages accept`. Missing or changed files invalidate review. Report unavailable rendering or OCR coverage separately.
 
-## Size and context decisions
+## Size and context
 
-Measure complete worksheet characters, including rubric and context, before
-dispatch; measure the actual returned response too. `--per-sheet` is a maximum
-unit count, not a model token budget. Reduce it when the measured payload needs
-more room. A single large unit must be reviewed in full with adequate context.
-
-This release does not add automatic review splitting or a universal input/output
-token cap: those would need new coverage semantics for a finding about a partial
-unit, and character counts are not provider token counts. Complete prose is kept.
-
-Use existing `policy.book_voice` and character `persian_policy` text for short
-approved style examples. Keep narration and each speaker distinct; examples guide
-register and do not license adding content. A separate example database adds no
-needed capability here.
-
-Scene-aware expansion is deferred: the IR has no verified scene boundaries.
-Existing bounded source neighbours remain available, and the reviewer requests a
-specific missing passage by unit id when a cut clause needs it. Invented scene
-boundaries would imply context the extractor never established.
-
-A separate machine-enforced uncertainty ledger is deferred because worksheet
-replies currently carry translations, not an uncertainty protocol. Record an
-uncertainty by source unit id in the orchestrator's work notes and resolve it
-against the source before signoff. Such a note is not an approval or a replacement
-for complete meaning review.
-
-## Recovery and migration
-
-All book writers, review recording and fluency application use an OS-owned lock.
-Lock files persist as diagnostics; do not remove them based on age. Recovery owns
-the same lock and validates the journal before reconciling files. Third-state
-edits are preserved and require a decision. See [troubleshooting.md](troubleshooting.md).
-
-Current source tags are `units5:` and `page-request2:`; current page visual
-identity is `page5:` and current review revisions are `meaning4:` and `fluency4:`.
-These formulas include relevant authored table/layout structure as well as prose.
-Older source digests require rebuilding or explicit revalidation. Older
-review sidecars cannot approve delivery; generate and record fresh complete
-reviews. Valid old repair history is carried forward, never reset.
-
-Set metadata and run typography before the approvals used for delivery. A
-substantive fluency edit requires renewed source confirmation. A later typography
-or metadata change requires renewed semantic approval of the resulting text.
+Review sheets group up to twenty units. If the prompt or reply exceeds the reviewer budget, retain the complete text and use enough reviewed assignments to cover it. Measure any separately supplied glossary, approved voice choices, and context against the model's remaining budget. Use real surrounding passages when the reviewer needs context for a split clause.

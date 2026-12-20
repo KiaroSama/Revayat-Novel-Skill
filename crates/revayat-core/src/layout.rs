@@ -2,6 +2,44 @@ use serde::{Deserialize, Serialize};
 
 use crate::CoreError;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListLabel {
+    Bullet,
+    Number(i32),
+    Continuation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListStyle {
+    pub level: u8,
+    pub label: ListLabel,
+}
+
+impl ListStyle {
+    pub fn from_style(style: &str) -> Option<Self> {
+        let (level, label) = style.strip_prefix("RevayatList-")?.split_once('-')?;
+        let level = level.parse().ok()?;
+        if !(1..=9).contains(&level) {
+            return None;
+        }
+        let label = match label {
+            "bullet" => ListLabel::Bullet,
+            "continuation" => ListLabel::Continuation,
+            _ => ListLabel::Number(label.strip_prefix('n')?.parse().ok()?),
+        };
+        Some(Self { level, label })
+    }
+
+    pub fn paragraph_style(self) -> String {
+        let level = self.level;
+        match self.label {
+            ListLabel::Bullet => format!("RevayatList-{level}-bullet"),
+            ListLabel::Number(ordinal) => format!("RevayatList-{level}-n{ordinal}"),
+            ListLabel::Continuation => format!("RevayatList-{level}-continuation"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Orientation {

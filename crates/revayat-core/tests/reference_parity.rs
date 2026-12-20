@@ -135,11 +135,22 @@ fn recorded_examples_match_the_typed_api() -> Result<(), Box<dyn Error>> {
 #[test]
 #[ignore = "Requires the original rust-anything recordings; set REVAYAT_RECORDINGS to the rust directory"]
 fn replay_available_recordings() -> Result<(), Box<dyn Error>> {
-    let root = std::env::var_os("REVAYAT_RECORDINGS").ok_or("REVAYAT_RECORDINGS is required")?;
+    let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.ignoreme")
+        .canonicalize()?;
+    let root =
+        Path::new(&std::env::var_os("REVAYAT_RECORDINGS").ok_or("REVAYAT_RECORDINGS is required")?)
+            .canonicalize()?;
+    assert!(root.starts_with(&base), "recordings must stay in .ignoreme");
     for unit in ["bookir", "markup", "segments", "naming"] {
         let path = Path::new(&root)
             .join(format!("core-{unit}-rs"))
             .join("cases.jsonl");
+        let path = path.canonicalize()?;
+        assert!(
+            path.starts_with(&root),
+            "recording outside replay directory"
+        );
         let (matched, skipped) = check_cases(&fs::read_to_string(path)?)?;
         assert!(matched > 0, "{unit} did not exercise the typed API");
         println!("{unit}: {matched} matched, {skipped} outside typed replay");

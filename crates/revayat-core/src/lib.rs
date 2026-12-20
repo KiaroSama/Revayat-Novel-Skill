@@ -20,13 +20,13 @@ pub use bidi::{
 };
 pub use bookir::{
     AssetRecord, BOOK_SCHEMA_VERSION, Block, BookDocument, Chapter, Footnote, FootnoteOrigin,
-    SourceFormat, TableCell, TableRow, TextRun,
+    NotePlacement, SourceFormat, TableCell, TableRow, TextRun,
 };
 pub use error::CoreError;
 pub use findings::{Finding, Report, ReportSummary, Severity};
 pub use layout::{
-    Orientation, PageGeometry, TranslationEligibility, points_to_twips, translation_eligibility,
-    twips_to_points,
+    ListLabel, ListStyle, Orientation, PageGeometry, TranslationEligibility, points_to_twips,
+    translation_eligibility, twips_to_points,
 };
 pub use markup::{
     InlineSpan, emphasis_signature, escape_markup, footnote_refs, footnote_refs_with_local,

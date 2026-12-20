@@ -104,9 +104,29 @@ pub fn qa_check(book: &BookDocument) -> QaReport {
 
 pub fn qa_work_dir(work: &Path) -> Result<QaReport, PipelineError> {
     let book = load_book(work.join(revayat_core::BOOK_FILENAME))?;
-    let mut qa = qa_check(&book);
+    let mut qa = qa_content(work, &book)?;
+    let signoff = check_signoff(
+        work,
+        &book,
+        &RunState::load(work)?,
+        &published_digest(&book)?,
+    );
+    if signoff != SignoffState::Approved {
+        qa.report.add(
+            Severity::Error,
+            "incomplete-signoff",
+            "book",
+            format!("{signoff:?}"),
+        );
+    }
+    qa.signoff = Some(signoff);
+    Ok(qa)
+}
+
+pub(crate) fn qa_content(work: &Path, book: &BookDocument) -> Result<QaReport, PipelineError> {
+    let mut qa = qa_check(book);
     let originals = original_units(work)?;
-    let live = source_units(&book)?;
+    let live = source_units(book)?;
     if originals.is_empty() {
         qa.report.add(
             Severity::Error,
@@ -153,15 +173,5 @@ pub fn qa_work_dir(work: &Path) -> Result<QaReport, PipelineError> {
             );
         }
     }
-    let signoff = check_signoff(&RunState::load(work)?, &published_digest(&book)?);
-    if signoff != SignoffState::Approved {
-        qa.report.add(
-            Severity::Error,
-            "incomplete-signoff",
-            "book",
-            format!("{signoff:?}"),
-        );
-    }
-    qa.signoff = Some(signoff);
     Ok(qa)
 }

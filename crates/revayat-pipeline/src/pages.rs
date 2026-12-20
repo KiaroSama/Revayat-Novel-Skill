@@ -1,21 +1,25 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use revayat_core::{
-    Block, BookDocument, PageRecord, PageState, RunState, SignoffState, StageStatus,
-    TranslationStage, load_book, published_digest, sha256_bytes, sha256_file,
+    Block, BookDocument, MAX_REPAIR_ATTEMPTS, PageRecord, PageState, RunState, SignoffState,
+    SourceFormat, TranslationStage, load_book, published_digest, sha256_bytes, sha256_file,
 };
+use revayat_ingest::{PDF_SOURCE_FILENAME, PdfSourcePage, split_source_pages};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     PipelineError,
     chunk::{self, ChunkBudget, Worksheet},
     merge::{self, MergeReport},
-    storage,
-    units::{source_units, walk},
+    page_evidence, page_jobs, storage,
+    units::walk,
 };
+
+pub use crate::page_evidence::PageRenderEvidence;
 
 const PAGES_DIR: &str = "pages";
 
@@ -26,12 +30,37 @@ pub struct PageJob {
     pub source: String,
     pub unit_ids: Vec<String>,
     pub sheet: Worksheet,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_sheets: Vec<Worksheet>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_pdf: Option<PdfSourcePage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocr_review_sha256: Option<String>,
+}
+
+impl PageJob {
+    fn sheets(&self) -> impl Iterator<Item = &Worksheet> {
+        std::iter::once(&self.sheet).chain(&self.additional_sheets)
+    }
+
+    fn answers(&self, work: &Path) -> Result<Vec<(Worksheet, Worksheet)>, PipelineError> {
+        self.sheets()
+            .filter(|sheet| !sheet.units.is_empty())
+            .map(|sheet| {
+                let reply = chunk::read_reply(&work.join(PAGES_DIR), sheet)?;
+                merge::validate_reply(sheet, &reply)?;
+                Ok((sheet.clone(), reply))
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PagePlan {
     pub source_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_format: Option<SourceFormat>,
     pub budget: ChunkBudget,
     pub jobs: Vec<PageJob>,
 }
@@ -46,6 +75,8 @@ pub struct PagesStatus {
 #[serde(deny_unknown_fields)]
 pub struct VisualReview {
     pub preview_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual_sha256: Option<String>,
     pub layout_matches: bool,
     pub text_readable: bool,
     pub direction_correct: bool,
@@ -89,7 +120,9 @@ fn page_books(book: &BookDocument) -> Result<BTreeMap<u32, BookDocument>, Pipeli
             .map(|p| p.pages.as_slice())
             .unwrap_or_default();
         let start = chapter.index.max(1);
-        if explicit.len() > 1 && explicit.len() != spans.len() {
+        if (book.source_format == SourceFormat::Pdf || explicit.len() > 1)
+            && explicit.len() != spans.len()
+        {
             return Err(PipelineError::Workflow(format!(
                 "no block-to-page boundaries for chapter {}",
                 chapter.id
@@ -199,35 +232,49 @@ fn page_hash(page: &BookDocument) -> Result<String, PipelineError> {
     Ok(sha256_bytes(page.to_json()?.as_bytes()))
 }
 
-fn make_plan(book: &BookDocument, budget: ChunkBudget) -> Result<PagePlan, PipelineError> {
+fn make_plan(
+    work: &Path,
+    book: &BookDocument,
+    budget: ChunkBudget,
+    sources: Vec<PdfSourcePage>,
+) -> Result<PagePlan, PipelineError> {
     if budget.max_chars == 0 || budget.max_tokens == 0 {
         return Err(PipelineError::Budget("limits must be positive".into()));
     }
     let source_sha256 = source_id(book)?;
     let mut jobs = Vec::new();
-    for (page, subset) in page_books(book)? {
-        let units: Vec<_> = source_units(&subset)?
-            .into_iter()
-            .filter(|unit| unit.eligible())
-            .map(|unit| chunk::plain_unit(&unit))
-            .collect();
-        if !chunk::budget_fits(budget, &units) {
-            return Err(PipelineError::Budget(format!(
-                "page {page} exceeds the worksheet limits"
-            )));
-        }
+    let pages = page_books(book)?;
+    if book.source_format == SourceFormat::Pdf
+        && !pages
+            .keys()
+            .copied()
+            .eq(sources.iter().map(|source| source.page_number))
+    {
+        return Err(PipelineError::Workflow(
+            "PDF page ownership does not match source".into(),
+        ));
+    }
+    let mut sources = sources.into_iter();
+    for (page, subset) in pages {
         let source = page_hash(&subset)?;
-        let unit_ids = units.iter().map(|unit| unit.id.clone()).collect();
-        let sheet = chunk::create_sheet(
-            format!("page-{page:04}"),
-            &format!("{source}:{}:{}", budget.max_chars, budget.max_tokens),
-            units,
-        )?;
+        let binding = format!("{source}:{}:{}", budget.max_chars, budget.max_tokens);
+        let worksheets = page_jobs::sheets(&subset, page, &binding, budget)?;
+        let source_pdf = sources.next();
+        let ocr_review_sha256 = if source_pdf.as_ref().is_some_and(|source| source.scanned)
+            && work.join("ocr_review.json").is_file()
+        {
+            Some(scanned_review(work, page, &subset)?)
+        } else {
+            None
+        };
         jobs.push(PageJob {
             page,
             source,
-            unit_ids,
-            sheet,
+            unit_ids: worksheets.unit_ids,
+            sheet: worksheets.first,
+            additional_sheets: worksheets.additional,
+            source_pdf,
+            ocr_review_sha256,
         });
     }
     if jobs.is_empty() {
@@ -235,15 +282,54 @@ fn make_plan(book: &BookDocument, budget: ChunkBudget) -> Result<PagePlan, Pipel
     }
     Ok(PagePlan {
         source_sha256,
+        source_format: Some(book.source_format),
         budget,
         jobs,
     })
 }
 
-fn load_plan(work: &Path, book: &BookDocument) -> Result<PagePlan, PipelineError> {
+fn scanned_review(work: &Path, page: u32, subset: &BookDocument) -> Result<String, PipelineError> {
+    let id = format!("p{page:04}-ocr-");
+    let adopted_transcript = subset
+        .chapters
+        .iter()
+        .flat_map(|chapter| &chapter.blocks)
+        .any(|block| block.id().starts_with(&id));
+    Ok(revayat_ingest::verify_reviewed_ocr_page(
+        work,
+        &subset.source_sha256,
+        page,
+        adopted_transcript,
+    )?)
+}
+
+fn require_scanned_review(
+    work: &Path,
+    job: &PageJob,
+    subset: &BookDocument,
+) -> Result<(), PipelineError> {
+    if job.source_pdf.as_ref().is_some_and(|source| source.scanned) {
+        let current = scanned_review(work, job.page, subset)?;
+        if job.ocr_review_sha256.as_deref() != Some(current.as_str()) {
+            return Err(PipelineError::Workflow(format!(
+                "scan review is not current for page {}",
+                job.page
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn load_plan(work: &Path, book: &BookDocument) -> Result<PagePlan, PipelineError> {
     let path = manifest_path(work);
     let plan: PagePlan = storage::read_json(&path)?;
-    if plan.source_sha256 != source_id(book)? {
+    if plan.source_sha256 != source_id(book)?
+        || (book.source_format == SourceFormat::Pdf
+            && plan.source_format != Some(SourceFormat::Pdf))
+        || plan
+            .source_format
+            .is_some_and(|format| format != book.source_format)
+    {
         return Err(PipelineError::Stale(path));
     }
     let live = page_books(book)?;
@@ -260,18 +346,26 @@ fn load_plan(work: &Path, book: &BookDocument) -> Result<PagePlan, PipelineError
             "{}:{}:{}",
             job.source, plan.budget.max_chars, plan.budget.max_tokens
         );
-        let expected = chunk::create_sheet(
-            format!("page-{:04}", job.page),
-            &binding,
-            job.sheet.units.clone(),
-        )?;
-        if expected != job.sheet
-            || job
-                .unit_ids
-                .iter()
-                .ne(job.sheet.units.iter().map(|unit| &unit.id))
+        if (book.source_format == SourceFormat::Pdf)
+            != job
+                .source_pdf
+                .as_ref()
+                .is_some_and(|source| source.page_number == job.page)
+            || job.unit_ids.iter().ne(job
+                .sheets()
+                .flat_map(|sheet| sheet.units.iter().map(|unit| &unit.id)))
         {
             return Err(PipelineError::Stale(path));
+        }
+        for (index, sheet) in job.sheets().enumerate() {
+            let expected = chunk::create_sheet(
+                page_jobs::sheet_id(job.page, index),
+                &binding,
+                sheet.units.clone(),
+            )?;
+            if *sheet != expected || !chunk::budget_fits(plan.budget, &sheet.units) {
+                return Err(PipelineError::Stale(path));
+            }
         }
     }
     Ok(plan)
@@ -295,13 +389,28 @@ pub fn build(work: &Path, budget: ChunkBudget) -> Result<PagePlan, PipelineError
         if plan.budget != budget {
             return Err(PipelineError::Stale(path));
         }
+        for source in plan.jobs.iter().filter_map(|job| job.source_pdf.as_ref()) {
+            page_evidence::source_path(work, source)?;
+        }
         return Ok(plan);
     }
-    let plan = make_plan(&book, budget)?;
+    let sources = if book.source_format == SourceFormat::Pdf {
+        split_source_pages(
+            &work.join(PDF_SOURCE_FILENAME),
+            &book.source_sha256,
+            &work.join(PAGES_DIR).join("source"),
+        )?
+    } else {
+        Vec::new()
+    };
+    let plan = make_plan(work, &book, budget, sources)?;
+    page_jobs::save_snapshot(work, &book)?;
     let mut state = RunState::load(work)?;
     for job in &plan.jobs {
         state.note_page_source(job.page, &job.source)?;
-        chunk::write_sheet(&work.join(PAGES_DIR), &job.sheet)?;
+        for sheet in job.sheets() {
+            chunk::write_sheet(&work.join(PAGES_DIR), sheet)?;
+        }
     }
     state.save(work)?;
     storage::write_json(&path, &plan)?;
@@ -389,27 +498,21 @@ fn observe(
             } else if job.sheet.units.is_empty() {
                 PageState::Extracted
             } else {
-                match chunk::read_reply(&work.join(PAGES_DIR), &job.sheet)
-                    .and_then(|reply| merge::validate_reply(&job.sheet, &reply))
-                {
-                    Ok(()) => PageState::Translated,
+                match job.answers(work) {
+                    Ok(_) => PageState::Translated,
                     Err(PipelineError::Missing(_)) => PageState::Extracted,
                     Err(_) => PageState::Failed,
                 }
             }
         } else if require_translation(work, job.page, record, subset).is_err() {
             PageState::Failed
-        } else if record.render.is_some()
-            && require_preview(&preview_path(work, job.page), record).is_err()
+        } else if (record.render.is_some()
+            && require_preview(&preview_path(work, job.page), record).is_err())
+            || (record.qa.is_some()
+                && (require_review(work, job, record).is_err()
+                    || require_scanned_review(work, job, subset).is_err()))
         {
             PageState::Merged
-        } else if let Some(sha) = &record.qa {
-            let path = review_path(work, job.page);
-            if sha256_file(&path).is_ok_and(|current| &current == sha) {
-                record.state
-            } else {
-                PageState::Rendered
-            }
         } else {
             record.state
         };
@@ -417,29 +520,11 @@ fn observe(
     }
     Ok(PagesStatus {
         pages,
-        signoff: check_signoff(state, &published_digest(book)?),
+        signoff: check_signoff(work, book, state, &published_digest(book)?),
     })
 }
 
-pub(crate) fn check_signoff(state: &RunState, revision: &str) -> SignoffState {
-    for stage in TranslationStage::ALL {
-        if let Some(record) = state
-            .stages
-            .get(&stage)
-            .filter(|record| record.revision == revision && record.status == StageStatus::Verified)
-        {
-            let current = record.artifact_path.as_ref().is_some_and(|path| {
-                storage::read_json::<(PathBuf, String)>(path).is_ok_and(|(artifact, digest)| {
-                    sha256_file(&artifact).is_ok_and(|actual| actual == digest)
-                })
-            });
-            if !current {
-                return SignoffState::Rejected(stage);
-            }
-        }
-    }
-    state.signoff(revision)
-}
+pub(crate) use crate::stages::check_signoff;
 
 pub fn status(work: &Path) -> Result<PagesStatus, PipelineError> {
     let _guard = workflow_lock(work)?;
@@ -462,26 +547,50 @@ pub fn next(work: &Path) -> Result<Option<PageJob>, PipelineError> {
 pub fn merge(work: &Path, page: u32) -> Result<MergeReport, PipelineError> {
     let _guard = workflow_lock(work)?;
     let mut state = RunState::load(work)?;
-    let (report, translation) = storage::edit_book(&book_path(work), |book| {
+    let entry = record_mut(&mut state, page)?;
+    if entry.state == PageState::Accepted || entry.attempts >= MAX_REPAIR_ATTEMPTS {
+        return Err(PipelineError::Workflow(format!(
+            "page {page} is accepted or exhausted its merge attempts"
+        )));
+    }
+    entry.attempts += 1;
+    state.save(work)?;
+    let result = storage::edit_book(&book_path(work), |book| {
         let plan = load_plan(work, book)?;
         let job = job(&plan, page)?;
         let subset = page_subset(book, page)?;
-        if record(&state, page)?.source != job.source || page_hash(&subset)? != job.source {
+        let entry = record(&state, page)?;
+        if entry.source != job.source {
             return Err(PipelineError::Stale(manifest_path(work)));
         }
-        let answers = if job.sheet.units.is_empty() {
-            Vec::new()
-        } else {
-            let reply = chunk::read_reply(&work.join(PAGES_DIR), &job.sheet)?;
-            vec![(job.sheet.clone(), reply)]
-        };
-        let report = merge::apply_replies(book, answers)?;
+        if entry.translation.is_some() {
+            require_translation(work, page, entry, &subset)?;
+            let snapshot = load_book(page_jobs::snapshot(work))?;
+            let source = page_subset(&snapshot, page)?;
+            if page_hash(&source)? != job.source {
+                return Err(PipelineError::Stale(page_jobs::snapshot(work)));
+            }
+            page_jobs::restore_source(book, &source, &job.unit_ids)?;
+        } else if page_hash(&subset)? != job.source {
+            return Err(PipelineError::Stale(manifest_path(work)));
+        }
+        let report = merge::apply_replies(book, job.answers(work)?)?;
         Ok((report, page_hash(&page_subset(book, page)?)?))
-    })?;
+    });
     let entry = record_mut(&mut state, page)?;
+    let (report, translation) = match result {
+        Ok(merged) => merged,
+        Err(error) => {
+            entry.last_failure = Some("merge-refused".into());
+            entry.state = PageState::Failed;
+            state.save(work)?;
+            return Err(error);
+        }
+    };
     entry.translation = Some(translation);
     entry.render = None;
     entry.qa = None;
+    entry.last_failure = None;
     entry.state = PageState::Merged;
     state.save(work)?;
     Ok(report)
@@ -491,11 +600,14 @@ pub fn preview(work: &Path, page: u32) -> Result<revayat_ooxml::BuildReport, Pip
     let _guard = workflow_lock(work)?;
     let book = load_book(book_path(work))?;
     let plan = load_plan(work, &book)?;
-    job(&plan, page)?;
-    let subset = page_subset(&book, page)?;
+    let job = job(&plan, page)?;
+    let mut subset = page_subset(&book, page)?;
     let mut state = RunState::load(work)?;
     let entry = record_mut(&mut state, page)?;
     require_translation(work, page, entry, &subset)?;
+    if let Some(source) = &job.source_pdf {
+        subset.page_geometry = source.geometry;
+    }
     let destination = preview_path(work, page);
     let report = revayat_ooxml::build_docx(
         &subset,
@@ -509,21 +621,84 @@ pub fn preview(work: &Path, page: u32) -> Result<revayat_ooxml::BuildReport, Pip
     )?;
     entry.render = Some(report.sha256.clone());
     entry.qa = None;
-    entry.state = PageState::Rendered;
+    entry.state = if job.source_pdf.is_some() {
+        PageState::Merged
+    } else {
+        PageState::Rendered
+    };
     state.save(work)?;
     Ok(report)
+}
+
+pub fn render(
+    work: &Path,
+    page: u32,
+    timeout: Duration,
+) -> Result<PageRenderEvidence, PipelineError> {
+    let _guard = workflow_lock(work)?;
+    let book = load_book(book_path(work))?;
+    let plan = load_plan(work, &book)?;
+    let job = job(&plan, page)?;
+    let source = job
+        .source_pdf
+        .as_ref()
+        .ok_or_else(|| PipelineError::Workflow("no manifested PDF source".into()))?;
+    let mut subset = page_subset(&book, page)?;
+    let mut state = RunState::load(work)?;
+    let entry = record_mut(&mut state, page)?;
+    require_translation(work, page, entry, &subset)?;
+    subset.page_geometry = source.geometry;
+    require_scanned_review(work, job, &subset)?;
+    let preview = preview_path(work, page);
+    let hash = require_preview(&preview, entry)?;
+    entry.qa = None;
+    entry.state = PageState::Merged;
+    state.save(work)?;
+    let result = page_evidence::render(work, source, &subset, &preview, hash, timeout);
+    let entry = record_mut(&mut state, page)?;
+    entry.last_failure = match &result {
+        Ok(report) if report.findings.is_empty() => None,
+        Ok(_) => Some("render-findings".into()),
+        Err(_) => Some("render-refused".into()),
+    };
+    entry.state = if entry.last_failure.is_none() {
+        PageState::Rendered
+    } else {
+        PageState::Failed
+    };
+    state.save(work)?;
+    result
 }
 
 pub fn review(work: &Path, page: u32, review: &VisualReview) -> Result<PageState, PipelineError> {
     let _guard = workflow_lock(work)?;
     let book = load_book(book_path(work))?;
-    job(&load_plan(work, &book)?, page)?;
+    let plan = load_plan(work, &book)?;
+    let job = job(&plan, page)?;
     let mut state = RunState::load(work)?;
     let entry = record_mut(&mut state, page)?;
-    require_translation(work, page, entry, &page_subset(&book, page)?)?;
+    let subset = page_subset(&book, page)?;
+    require_translation(work, page, entry, &subset)?;
+    require_scanned_review(work, job, &subset)?;
     let path = preview_path(work, page);
     if review.preview_sha256 != require_preview(&path, entry)? {
         return Err(PipelineError::Stale(path));
+    }
+    if let Some(source) = &job.source_pdf {
+        if !matches!(
+            entry.state,
+            PageState::Rendered | PageState::QaPassed | PageState::Accepted
+        ) {
+            return Err(PipelineError::Workflow(format!(
+                "page {page} has no current verified render"
+            )));
+        }
+        page_evidence::require_current(
+            work,
+            source,
+            &review.preview_sha256,
+            review.visual_sha256.as_deref(),
+        )?;
     }
     let path = review_path(work, page);
     storage::write_json(&path, review)?;
@@ -533,6 +708,7 @@ pub fn review(work: &Path, page: u32, review: &VisualReview) -> Result<PageState
     } else {
         PageState::Failed
     };
+    entry.last_failure = (result == PageState::Failed).then(|| "visual-review-failed".into());
     entry.state = result;
     state.save(work)?;
     Ok(result)
@@ -541,12 +717,22 @@ pub fn review(work: &Path, page: u32, review: &VisualReview) -> Result<PageState
 pub fn accept(work: &Path, page: u32) -> Result<PageState, PipelineError> {
     let _guard = workflow_lock(work)?;
     let book = load_book(book_path(work))?;
-    job(&load_plan(work, &book)?, page)?;
+    let plan = load_plan(work, &book)?;
+    let job = job(&plan, page)?;
     let mut state = RunState::load(work)?;
     let entry = record_mut(&mut state, page)?;
-    require_translation(work, page, entry, &page_subset(&book, page)?)?;
+    let subset = page_subset(&book, page)?;
+    require_translation(work, page, entry, &subset)?;
+    require_scanned_review(work, job, &subset)?;
     require_preview(&preview_path(work, page), entry)?;
-    let path = review_path(work, page);
+    require_review(work, job, entry)?;
+    entry.state = PageState::Accepted;
+    state.save(work)?;
+    Ok(PageState::Accepted)
+}
+
+fn require_review(work: &Path, job: &PageJob, entry: &PageRecord) -> Result<(), PipelineError> {
+    let path = review_path(work, job.page);
     let review: VisualReview = storage::read_json(&path)?;
     if entry.qa.as_deref() != Some(sha256_file(&path)?.as_str())
         || entry.render.as_deref() != Some(review.preview_sha256.as_str())
@@ -555,12 +741,45 @@ pub fn accept(work: &Path, page: u32) -> Result<PageState, PipelineError> {
     }
     if !review.passes() || !matches!(entry.state, PageState::QaPassed | PageState::Accepted) {
         return Err(PipelineError::Workflow(format!(
-            "page {page} has not passed review"
+            "page {} has not passed review",
+            job.page
         )));
     }
-    entry.state = PageState::Accepted;
-    state.save(work)?;
-    Ok(PageState::Accepted)
+    if let Some(source) = &job.source_pdf {
+        page_evidence::require_current(
+            work,
+            source,
+            &review.preview_sha256,
+            review.visual_sha256.as_deref(),
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn all_pdf_pages_accepted(
+    work: &Path,
+    book: &BookDocument,
+    state: &RunState,
+) -> Result<bool, PipelineError> {
+    if book.source_format != SourceFormat::Pdf {
+        return Ok(true);
+    }
+    let plan = load_plan(work, book)?;
+    let subsets = page_books(book)?;
+    for job in &plan.jobs {
+        let entry = record(state, job.page)?;
+        let subset = &subsets[&job.page];
+        if entry.state != PageState::Accepted
+            || entry.source != job.source
+            || require_translation(work, job.page, entry, subset).is_err()
+            || require_preview(&preview_path(work, job.page), entry).is_err()
+            || require_review(work, job, entry).is_err()
+            || require_scanned_review(work, job, subset).is_err()
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub fn record_stage(
@@ -570,38 +789,7 @@ pub fn record_stage(
     verified_findings: usize,
 ) -> Result<(), PipelineError> {
     let _guard = workflow_lock(work)?;
+    let _book_lock = revayat_core::BookLock::acquire(book_path(work))?;
     let book = load_book(book_path(work))?;
-    let revision = published_digest(&book)?;
-    let mut state = RunState::load(work)?;
-    let path = artifact
-        .canonicalize()
-        .map_err(|error| crate::error::io_error("resolve stage evidence", artifact, error))?;
-    let digest = sha256_file(&path)?;
-    let stage_file = work.join(PAGES_DIR).join(format!(
-        "stage-{}.json",
-        serde_json::to_value(stage)?.as_str().unwrap_or("invalid")
-    ));
-    for previous in TranslationStage::ALL
-        .into_iter()
-        .take_while(|previous| *previous != stage)
-    {
-        if !state.stages.get(&previous).is_some_and(|record| {
-            record.revision == revision && record.status == StageStatus::Verified
-        }) {
-            return Err(PipelineError::Workflow(format!(
-                "stage {previous:?} must be verified first"
-            )));
-        }
-    }
-    storage::write_json(&stage_file, &(path, digest))?;
-    state.stages.retain(|key, _| *key <= stage);
-    state.record(
-        stage,
-        StageStatus::Verified,
-        Some(stage_file),
-        &revision,
-        verified_findings,
-    )?;
-    state.save(work)?;
-    Ok(())
+    crate::stages::record_stage(work, &book, stage, artifact, verified_findings)
 }

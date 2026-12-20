@@ -68,3 +68,20 @@ DOCX input reads the OOXML package directly. Check body order, inherited styles,
 ## What the Book IR holds
 
 `book.json` is authoritative. It tracks the extracted source, chapters, ordered blocks and runs, assets, notes, and page geometry where available. Assets retain original checksums and dimensions. Do not rebuild from a Markdown export or edit the structured book by hand. Use the locked merge and editorial operations in the [six-stage workflow](multi-agent-workflow.md).
+
+## Reviewed OCR on PDF pages
+
+Use `extract INPUT --source-lang ja --out WORK` to override a missing or incorrect language.
+Treat the OCR language and the book language separately. For example Tesseract uses
+`jpn` for Japanese. Retain the original source and sidecar bytes.
+
+Prepare a JSON review containing `source_sha256`, `ocr_sidecar_sha256` and an ordered
+`pages` array with the physical `page_number` and a `content` object for each detected scan.
+Use `{"role":"plate"}` for a verified image or
+`{"role":"prose_only","paragraphs":["Reviewed text"]}` for a verified transcript.
+Never discard illustrations by labeling a mixed page as prose. Stop for manual
+segmentation if neither role accounts for the full page. For a single native raster use
+`{"role":"mixed","items":[{"paragraph":"Reviewed text"},{"figure":[10,20,200,100]}]}`.
+List regions in reading order. Figure coordinates are x, y, width and height in
+original raster pixels from the top left, independent of OCR resolution. Start a new work directory
+and supply both `--ocr-sidecar FILE` and `--ocr-review FILE` to extract.

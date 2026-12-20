@@ -23,6 +23,10 @@ use crate::{
 const MAX_ENTRIES: usize = 20_000;
 const MAX_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
+#[cfg(test)]
+#[path = "../tests/internal/epub_contracts.rs"]
+mod epub_contracts;
+
 fn archive_name(name: &str) -> Result<(), IngestError> {
     if name.is_empty()
         || name.trim_end_matches('/').split('/').any(|part| {
@@ -285,6 +289,7 @@ pub fn read_epub(path: &Path, assets_dir: &Path) -> Result<BookDocument, IngestE
     );
     let mut assets = BTreeMap::new();
     let mut notes = BTreeMap::new();
+    let mut chapter_anchors = BTreeMap::new();
     let body = dom::selector("body")?;
     let identified = dom::selector("[id]")?;
     let links = dom::selector("a")?;
@@ -294,7 +299,10 @@ pub fn read_epub(path: &Path, assets_dir: &Path) -> Result<BookDocument, IngestE
             continue;
         }
         let html = Html::parse_document(&xml_bytes(&mut zip, chapter_path)?);
-        for link in html.select(&links).filter(|&el| dom::is_note_ref(el)) {
+        for link in html
+            .select(&links)
+            .filter(|&el| dom::visible(el, false) && dom::is_note_ref(el))
+        {
             let href = link
                 .attr("href")
                 .ok_or_else(|| invalid("EPUB", "note reference has no target"))?;
@@ -337,8 +345,8 @@ pub fn read_epub(path: &Path, assets_dir: &Path) -> Result<BookDocument, IngestE
                 .select(&body)
                 .next()
                 .unwrap_or_else(|| html.root_element());
-            let blocks =
-                dom::blocks_excluding_notes(root, &chapter_id, false, note_ids, &mut image)?;
+            let (blocks, anchors) =
+                dom::blocks_with_anchors(root, &chapter_id, false, note_ids, &mut image)?;
             if blocks.is_empty() {
                 continue;
             }
@@ -348,6 +356,10 @@ pub fn read_epub(path: &Path, assets_dir: &Path) -> Result<BookDocument, IngestE
                 .cloned()
                 .or_else(|| dom::first_heading(&blocks))
                 .unwrap_or_else(|| format!("Chapter {}", index + 1));
+            chapter_anchors.insert(
+                chapter_path,
+                (dom::first_bookmark(&blocks).map(str::to_owned), anchors),
+            );
             book.chapters.push(Chapter {
                 id: chapter_id,
                 title,
@@ -377,10 +389,16 @@ pub fn read_epub(path: &Path, assets_dir: &Path) -> Result<BookDocument, IngestE
                 };
             };
             if !allowed_link(link) {
+                if required {
+                    return Err(invalid("EPUB", "unsupported note target"));
+                }
                 run.hyperlink = None;
                 return Ok(());
             }
-            if link.contains('#') && url::Url::parse(link).is_err() {
+            if required && (!link.contains('#') || url::Url::parse(link).is_ok()) {
+                return Err(invalid("EPUB", "note target must point inside the archive"));
+            }
+            if url::Url::parse(link).is_err() {
                 let key = locator(chapter_path, link)?;
                 if let Some((body, referenced)) = notes.get_mut(&key) {
                     *referenced = true;
@@ -397,6 +415,13 @@ pub fn read_epub(path: &Path, assets_dir: &Path) -> Result<BookDocument, IngestE
                             .is_some_and(|link| !allowed_link(link))
                         {
                             r.hyperlink = None;
+                        } else if let Some(link) = r
+                            .hyperlink
+                            .as_deref()
+                            .filter(|link| url::Url::parse(link).is_err())
+                        {
+                            let target = locator(&key.0, link)?;
+                            r.hyperlink = Some(epub_jump(&chapter_anchors, &target)?);
                         }
                         Ok(())
                     })?;
@@ -415,6 +440,8 @@ pub fn read_epub(path: &Path, assets_dir: &Path) -> Result<BookDocument, IngestE
                     });
                 } else if required {
                     return Err(invalid("EPUB", "note target is missing"));
+                } else {
+                    run.hyperlink = Some(epub_jump(&chapter_anchors, &key)?);
                 }
             }
             Ok(())
@@ -437,4 +464,21 @@ pub fn read_epub(path: &Path, assets_dir: &Path) -> Result<BookDocument, IngestE
     }
     book.validate()?;
     Ok(book)
+}
+
+fn epub_jump(
+    anchors: &BTreeMap<&str, (Option<String>, dom::Anchors)>,
+    target: &(String, String),
+) -> Result<String, IngestError> {
+    let (first, path) = anchors
+        .get(target.0.as_str())
+        .ok_or_else(|| invalid("EPUB", "link target is outside the imported chapters"))?;
+    if target.1.is_empty() {
+        first
+            .as_ref()
+            .map(|id| format!("#{id}"))
+            .ok_or_else(|| invalid("EPUB", "linked chapter has no content"))
+    } else {
+        path.link(&target.1)
+    }
 }

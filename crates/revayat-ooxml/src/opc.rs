@@ -5,6 +5,7 @@ use std::{
     path::Path,
 };
 
+use revayat_core::NotePlacement;
 use roxmltree::{Document, Node};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
@@ -353,14 +354,44 @@ pub fn footnote_references<'a>(node: Node<'a, '_>) -> Vec<&'a str> {
         .collect()
 }
 
+pub(crate) const NOTE_PLACEMENTS: [NotePlacement; 2] =
+    [NotePlacement::Footnote, NotePlacement::Endnote];
+
+pub(crate) fn note_tag(placement: NotePlacement) -> &'static str {
+    match placement {
+        NotePlacement::Footnote => "footnote",
+        NotePlacement::Endnote => "endnote",
+    }
+}
+
+pub(crate) fn note_placement(node: Node<'_, '_>) -> Option<NotePlacement> {
+    if node.has_tag_name((W, "footnoteReference")) {
+        Some(NotePlacement::Footnote)
+    } else if node.has_tag_name((W, "endnoteReference")) {
+        Some(NotePlacement::Endnote)
+    } else {
+        None
+    }
+}
+
 pub fn footnote_bodies<'a>(
     node: Node<'a, '_>,
 ) -> Result<BTreeMap<&'a str, Node<'a, 'a>>, OoxmlError> {
+    note_bodies(node, "footnote")
+}
+
+pub(crate) fn note_bodies<'a>(
+    node: Node<'a, '_>,
+    kind: &str,
+) -> Result<BTreeMap<&'a str, Node<'a, 'a>>, OoxmlError> {
     let mut notes = BTreeMap::new();
     for n in node.children().filter(|n| {
-        n.has_tag_name((W, "footnote")) && n.attribute((W, "type")).is_none_or(|t| t == "normal")
+        n.has_tag_name((W, kind)) && n.attribute((W, "type")).is_none_or(|t| t == "normal")
     }) {
         let id = required(n, Some(W), "id")?;
+        if id.parse::<i64>().is_err() {
+            return Err(OoxmlError::Package(format!("invalid {kind} ID")));
+        }
         if notes.insert(id, n).is_some() {
             return Err(OoxmlError::Package(format!("duplicate note {id}")));
         }
@@ -376,6 +407,15 @@ pub struct DrawingExtent<'a> {
 }
 
 pub fn drawing_extents<'a>(node: Node<'a, '_>) -> Result<Vec<DrawingExtent<'a>>, OoxmlError> {
+    Ok(drawing_nodes(node)?
+        .into_iter()
+        .map(|(_, extent)| extent)
+        .collect())
+}
+
+pub(crate) fn drawing_nodes<'a, 'input>(
+    node: Node<'a, 'input>,
+) -> Result<Vec<(Node<'a, 'input>, DrawingExtent<'a>)>, OoxmlError> {
     node.descendants()
         .filter(|n| n.has_tag_name((WP, "inline")) || n.has_tag_name((WP, "anchor")))
         .map(|n| {
@@ -392,11 +432,14 @@ pub fn drawing_extents<'a>(node: Node<'a, '_>) -> Result<Vec<DrawingExtent<'a>>,
                     .filter(|v| *v > 0)
                     .ok_or_else(|| OoxmlError::Package(format!("invalid drawing {key}")))
             };
-            Ok(DrawingExtent {
-                id: required(blip, Some(R), "embed")?,
-                width_emu: measure("cx")?,
-                height_emu: measure("cy")?,
-            })
+            Ok((
+                n,
+                DrawingExtent {
+                    id: required(blip, Some(R), "embed")?,
+                    width_emu: measure("cx")?,
+                    height_emu: measure("cy")?,
+                },
+            ))
         })
         .collect()
 }

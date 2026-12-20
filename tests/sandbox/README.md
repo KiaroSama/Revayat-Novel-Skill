@@ -1,6 +1,6 @@
 # Offline CLI sandbox
 
-`Sandbox validation` builds `revayat-novel` with Rust 1.100.0 and copies the
+`Sandbox validation` builds `revayat-novel` with Rust 1.100.1 and copies the
 executable, skills and evaluation cases into a Debian Bookworm runtime image.
 The runtime runs as UID and GID 65532. It does not contain the build toolchain
 or the optional OCR and Word rendering tools. The **build** needs network access

@@ -21,6 +21,10 @@ use revayat_core::{LogLevel, RunLog};
     about = "Pure-Rust book translation, Persian typography, OOXML/DOCX builder, and multi-agent pipeline CLI"
 )]
 struct Cli {
+    /// Use portable CPU processing or accelerate scan and render pixels on hardware.
+    #[arg(long, global = true, default_value = "cpu", value_parser = ["cpu", "gpu"])]
+    device: String,
+
     /// Optional directory for structured UTC operational logs (creates logs/<component>_*_UTC.log)
     #[arg(long, global = true)]
     log_dir: Option<PathBuf>,
@@ -223,6 +227,12 @@ fn redact_for_log(input: &str) -> String {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if cli.device == "gpu"
+        && let Err(reason) = revayat_ingest::compute::enable_gpu()
+    {
+        eprintln!("{reason}");
+        return ExitCode::FAILURE;
+    }
     let sub = command_name(&cli.command);
     let mut log = open_log(cli.log_dir.as_deref());
     if let Some(logger) = log.as_mut() {

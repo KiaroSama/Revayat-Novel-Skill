@@ -22,6 +22,8 @@ pub struct TextRun {
     pub text: String,
     pub bold: bool,
     pub italic: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub verbatim: bool,
     pub underline: bool,
     pub strikethrough: bool,
     pub superscript: bool,
@@ -44,6 +46,14 @@ pub struct TableCell {
 pub struct TableRow {
     pub cells: Vec<TableCell>,
     pub header: bool,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub grid_before: u32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub grid_after: u32,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,6 +150,22 @@ pub struct Footnote {
     pub anchor_block: Option<String>,
     #[serde(default)]
     pub origin: FootnoteOrigin,
+    #[serde(default, skip_serializing_if = "NotePlacement::is_footnote")]
+    pub placement: NotePlacement,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotePlacement {
+    #[default]
+    Footnote,
+    Endnote,
+}
+
+impl NotePlacement {
+    fn is_footnote(&self) -> bool {
+        *self == Self::Footnote
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -220,7 +246,10 @@ fn validate_blocks<'a>(
                     }
                     validate_blocks(&cell.blocks, ids, assets, depth + 1)?;
                 }
-                !rows.is_empty() && rows.iter().all(|row| !row.cells.is_empty())
+                rows.first().is_some_and(|row| !row.cells.is_empty())
+                    && rows
+                        .iter()
+                        .all(|row| row.grid_before.saturating_add(row.grid_after) < 256)
             }
             Block::Paragraph { .. } | Block::PageBreak { .. } | Block::SceneBreak { .. } => true,
         };

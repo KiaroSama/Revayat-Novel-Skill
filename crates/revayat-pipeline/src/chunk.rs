@@ -13,6 +13,7 @@ use crate::{
 
 pub const MANIFEST_FILENAME: &str = "manifest.json";
 pub const CHUNKS_DIR: &str = "chunks";
+const SOURCE_FILENAME: &str = "source.json";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -199,6 +200,7 @@ pub enum ReplyState {
     Pending,
     Invalid,
     Answered,
+    Merged,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -212,6 +214,7 @@ pub struct SheetStatus {
 pub struct ChunkStatus {
     pub pending: usize,
     pub answered: usize,
+    pub merged: usize,
     pub invalid: usize,
     pub sheets: Vec<SheetStatus>,
 }
@@ -260,11 +263,14 @@ fn characters(text: &str) -> usize {
 }
 
 pub(crate) fn budget_fits(budget: ChunkBudget, units: &[WorksheetUnit]) -> bool {
+    let rendered = Worksheet {
+        id: "page-0000000000-00000000000000000000".into(),
+        request: format!("sheet1:{:064}", 0),
+        units: units.to_vec(),
+    }
+    .to_markdown();
     units.iter().all(|unit| !unit.text.is_empty())
-        && budget.fits(
-            units.iter().map(|unit| characters(&unit.text)).sum(),
-            units.iter().map(|unit| estimate_tokens(&unit.text)).sum(),
-        )
+        && budget.fits(characters(&rendered), estimate_tokens(&rendered))
 }
 
 pub(crate) fn plain_unit(unit: &SourceUnit) -> WorksheetUnit {
@@ -275,24 +281,48 @@ pub(crate) fn plain_unit(unit: &SourceUnit) -> WorksheetUnit {
     }
 }
 
-fn parts(unit: &SourceUnit, budget: ChunkBudget) -> Result<Vec<WorksheetUnit>, PipelineError> {
-    if budget.fits(characters(&unit.text), estimate_tokens(&unit.text)) {
-        return Ok(vec![plain_unit(unit)]);
+pub(crate) fn parts(
+    unit: &SourceUnit,
+    budget: ChunkBudget,
+) -> Result<Vec<WorksheetUnit>, PipelineError> {
+    let mut candidate = plain_unit(unit);
+    if budget_fits(budget, std::slice::from_ref(&candidate)) {
+        return Ok(vec![candidate]);
     }
+    // Reserve a full segment header even when the eventual segment index is short.
+    candidate.id = revayat_core::segment_id(&unit.id, usize::MAX);
+    let fits = |text: &str| {
+        budget_fits(
+            budget,
+            &[WorksheetUnit {
+                text: text.into(),
+                ..candidate.clone()
+            }],
+        )
+    };
+    let overhead = characters(
+        &Worksheet {
+            id: "page-0000000000-00000000000000000000".into(),
+            request: format!("sheet1:{:064}", 0),
+            units: vec![WorksheetUnit {
+                text: String::new(),
+                ..candidate.clone()
+            }],
+        }
+        .to_markdown(),
+    );
     let mut parts = Vec::new();
     let mut buffer = Vec::<InlineSpan>::new();
     for span in revayat_core::parse_markup(&unit.text) {
         let mut fragments = vec![span.clone()];
         let rendered = render_spans(std::slice::from_ref(&span));
-        if !budget.fits(characters(&rendered), estimate_tokens(&rendered)) {
-            let overhead = rendered
-                .chars()
-                .count()
-                .saturating_sub(span.text.chars().count());
+        if !fits(&rendered) {
+            let markup = characters(&rendered).saturating_sub(characters(&span.text));
             let limit = budget
                 .max_chars
-                .min(budget.max_tokens)
-                .saturating_sub(overhead);
+                .saturating_sub(overhead)
+                .min(budget.max_tokens.saturating_sub(overhead.div_ceil(4)))
+                .saturating_sub(markup);
             if span.footnote.is_some() || span.verbatim || limit == 0 {
                 return Err(PipelineError::Budget(format!(
                     "indivisible markup exceeds limits in {}",
@@ -310,7 +340,7 @@ fn parts(unit: &SourceUnit, budget: ChunkBudget) -> Result<Vec<WorksheetUnit>, P
         for fragment in fragments {
             buffer.push(fragment);
             let candidate = render_spans(&buffer);
-            if !budget.fits(characters(&candidate), estimate_tokens(&candidate)) {
+            if !fits(&candidate) {
                 let Some(last) = buffer.pop() else {
                     return Err(PipelineError::Budget(unit.id.clone()));
                 };
@@ -319,7 +349,7 @@ fn parts(unit: &SourceUnit, budget: ChunkBudget) -> Result<Vec<WorksheetUnit>, P
                 }
                 buffer = vec![last];
                 let text = render_spans(&buffer);
-                if !budget.fits(characters(&text), estimate_tokens(&text)) {
+                if !fits(&text) {
                     return Err(PipelineError::Budget(format!(
                         "indivisible text exceeds limits in {}",
                         unit.id
@@ -361,7 +391,6 @@ fn plan(book: &BookDocument, budget: ChunkBudget) -> Result<WorksheetManifest, P
         .collect::<BTreeSet<_>>();
     let mut groups = Vec::<Vec<WorksheetUnit>>::new();
     let mut active = Vec::new();
-    let mut cost = (0, 0);
     let mut seen = BTreeSet::new();
     for unit in units.iter().filter(|unit| unit.eligible()) {
         if unit.kind == PublishedKind::ChapterTitle
@@ -371,7 +400,6 @@ fn plan(book: &BookDocument, budget: ChunkBudget) -> Result<WorksheetManifest, P
                 .any(|unit: &WorksheetUnit| unit.kind != PublishedKind::Title)
         {
             groups.push(std::mem::take(&mut active));
-            cost = (0, 0);
         }
         for part in parts(unit, budget)? {
             if !seen.insert(part.id.clone())
@@ -379,13 +407,17 @@ fn plan(book: &BookDocument, budget: ChunkBudget) -> Result<WorksheetManifest, P
             {
                 return Err(PipelineError::Duplicate(part.id));
             }
-            let more = (characters(&part.text), estimate_tokens(&part.text));
-            if !budget.fits(cost.0 + more.0, cost.1 + more.1) {
-                groups.push(std::mem::take(&mut active));
-                cost = (0, 0);
-            }
-            cost = (cost.0 + more.0, cost.1 + more.1);
             active.push(part);
+            if !budget_fits(budget, &active) {
+                let last = active
+                    .pop()
+                    .ok_or_else(|| PipelineError::Budget(unit.id.clone()))?;
+                if active.is_empty() || !budget_fits(budget, std::slice::from_ref(&last)) {
+                    return Err(PipelineError::Budget(unit.id.clone()));
+                }
+                groups.push(std::mem::take(&mut active));
+                active.push(last);
+            }
         }
     }
     if !active.is_empty() {
@@ -421,8 +453,28 @@ pub fn build_worksheets(
     for sheet in &new.sheets {
         write_sheet(out_dir, sheet)?;
     }
+    storage::write_json(&out_dir.join(SOURCE_FILENAME), book)?;
     storage::write_json(&path, &new)?;
     Ok(new)
+}
+
+pub(crate) fn load_original_source(
+    book: &BookDocument,
+    dir: &Path,
+) -> Result<BookDocument, PipelineError> {
+    let path = dir.join(SOURCE_FILENAME);
+    let source = revayat_core::load_book(&path)?;
+    if source.source_sha256 != book.source_sha256 || source.source_format != book.source_format {
+        return Err(PipelineError::Stale(path));
+    }
+    Ok(source)
+}
+
+pub(crate) fn load_original(
+    book: &BookDocument,
+    dir: &Path,
+) -> Result<WorksheetManifest, PipelineError> {
+    load_current(&load_original_source(book, dir)?, dir)
 }
 
 pub(crate) fn load_current(
@@ -438,18 +490,24 @@ pub(crate) fn load_current(
 }
 
 pub fn chunk_status(book: &BookDocument, dir: &Path) -> Result<ChunkStatus, PipelineError> {
-    let manifest = load_current(book, dir)?;
+    let source = load_original_source(book, dir)?;
+    let manifest = load_current(&source, dir)?;
     let mut status = ChunkStatus {
         pending: 0,
         answered: 0,
+        merged: 0,
         invalid: 0,
         sheets: Vec::new(),
     };
+    let mut answers = Vec::new();
     for sheet in &manifest.sheets {
-        let result =
-            read_reply(dir, sheet).and_then(|reply| crate::merge::validate_reply(sheet, &reply));
+        let result = read_reply(dir, sheet).and_then(|reply| {
+            crate::merge::adopt_translator_notes(&source, sheet, &reply)?;
+            Ok(reply)
+        });
         let (state, reason) = match result {
-            Ok(()) => {
+            Ok(reply) => {
+                answers.push((sheet.clone(), reply));
                 status.answered += 1;
                 (ReplyState::Answered, None)
             }
@@ -468,5 +526,49 @@ pub fn chunk_status(book: &BookDocument, dir: &Path) -> Result<ChunkStatus, Pipe
             reason,
         });
     }
+    let complete = (answers.len() == manifest.sheets.len()).then_some(answers);
+    if crate::merge::check_chunk_candidate(book, &source, &manifest, dir, complete)? {
+        status.merged = std::mem::take(&mut status.answered);
+        for sheet in &mut status.sheets {
+            sheet.state = ReplyState::Merged;
+        }
+    }
     Ok(status)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reader_refuses_ambiguous_transport_and_invalid_utf8()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let work = tempfile::tempdir()?;
+        let sheet = create_sheet(
+            "chunk0001".into(),
+            "synthetic",
+            vec![WorksheetUnit {
+                id: "body".into(),
+                kind: PublishedKind::Paragraph,
+                text: "Prose\n@@ literal marker paragraph\n\\@@ authorial escape paragraph".into(),
+            }],
+        )?;
+        let document = work.path().join(sheet.reply_filename());
+        std::fs::write(&document, [0xff])?;
+        assert!(
+            read_reply(work.path(), &sheet)
+                .is_err_and(|error| error.to_string().contains("not UTF-8"))
+        );
+        std::fs::write(&document, sheet.to_markdown())?;
+        assert_eq!(read_reply(work.path(), &sheet)?, sheet);
+        let json = document.with_extension("json");
+        storage::write_json(&json, &sheet)?;
+        assert!(matches!(
+            read_reply(work.path(), &sheet),
+            Err(PipelineError::Duplicate(_))
+        ));
+        std::fs::remove_file(document)?;
+        assert_eq!(read_reply(work.path(), &sheet)?, sheet);
+        Ok(())
+    }
 }

@@ -24,7 +24,7 @@ fn repo_root() -> PathBuf {
 }
 
 #[test]
-fn doctor_json_reports_zero_python_bundled_fonts_and_all_five_manifests() {
+fn doctor_json_reports_zero_python_bundled_fonts_and_all_host_packages() {
     let root = repo_root();
     let out = Command::new(bin())
         .args(["doctor", "--json", "--root"])
@@ -44,7 +44,7 @@ fn doctor_json_reports_zero_python_bundled_fonts_and_all_five_manifests() {
         Ok(v) => v,
         Err(e) => panic!("invalid doctor json: {e}"),
     };
-    assert_eq!(report["version"], "3.0.0");
+    assert_eq!(report["version"], "3.5.0");
     assert_eq!(report["requires_python"], false);
     for font in [
         "Vazirmatn-Regular.ttf",
@@ -55,7 +55,21 @@ fn doctor_json_reports_zero_python_bundled_fonts_and_all_five_manifests() {
     ] {
         assert_eq!(report["fonts"][font], true, "missing bundled font {font}");
     }
-    for manifest in ["claude", "codex", "cursor", "antigravity", "universal"] {
+    for manifest in [
+        "claude",
+        "codex",
+        "cursor",
+        "antigravity",
+        "universal",
+        "copilot",
+        "devin",
+        "gemini",
+        "hermes",
+        "kimi",
+        "muse",
+        "opencode",
+        "pi",
+    ] {
         assert_eq!(
             report["manifests"][manifest], true,
             "missing plugin manifest {manifest}"
@@ -148,7 +162,7 @@ fn eval_score_passes_reference_answers_and_rejects_wrong_answers() {
 }
 
 #[test]
-fn all_five_plugin_manifests_conform_to_v3_contract() {
+fn plugin_manifests_conform_to_release_contract() {
     let root = repo_root();
     let files = [
         ".claude-plugin/plugin.json",
@@ -157,6 +171,13 @@ fn all_five_plugin_manifests_conform_to_v3_contract() {
         ".agents/plugins/marketplace.json",
         ".cursor-plugin/plugin.json",
         ".cursor-plugin/marketplace.json",
+        ".copilot-plugin/plugin.json",
+        ".devin-plugin/plugin.json",
+        ".hermes-plugin/plugin.yaml",
+        ".kimi-plugin/plugin.json",
+        ".muse-plugin/plugin.json",
+        ".muse-plugin/marketplace.json",
+        "gemini-extension.json",
         ".antigravity-plugin/plugin.json",
         "plugin.json",
     ];
@@ -171,7 +192,7 @@ fn all_five_plugin_manifests_conform_to_v3_contract() {
             Err(e) => panic!("parse {rel}: {e}"),
         };
         if let Some(version) = doc.get("version").and_then(Value::as_str) {
-            assert_eq!(version, "3.0.0", "manifest {rel} version mismatch");
+            assert_eq!(version, "3.5.0", "manifest {rel} version mismatch");
         }
         if let Some(plugins) = doc.get("plugins").and_then(Value::as_array) {
             assert!(!plugins.is_empty(), "marketplace {rel} has no plugins");
@@ -242,14 +263,26 @@ fn end_to_end_build_and_doc_qa_with_embedded_vazirmatn_and_log_file() {
     assert!(docx_out.is_file());
 
     let qa = Command::new(bin())
-        .args(["doc-qa", "check"])
+        .args(["qa", "docx"])
         .arg(&docx_out)
         .args(["--work"])
         .arg(&work)
         .output();
     assert!(
         qa.as_ref().is_ok_and(|o| o.status.success()),
-        "doc-qa failed: {qa:?}"
+        "package QA failed: {qa:?}"
+    );
+    let delivery = Command::new(bin())
+        .args(["doc-qa", "check"])
+        .arg(&docx_out)
+        .args(["--work"])
+        .arg(&work)
+        .output();
+    assert!(
+        delivery
+            .as_ref()
+            .is_ok_and(|output| !output.status.success()
+                && String::from_utf8_lossy(&output.stderr).contains("Pending(InitialTranslation)"))
     );
 
     let logs_dir = tmp.path().join("logs");

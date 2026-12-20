@@ -108,11 +108,7 @@ terminator is not translatable prose and must not be deleted to remove a blank
 line. Package QA checks it and resolves anchors by XML namespace, independent of
 prefix choices. Keep genuine in-cell paragraphs in their original order.
 
-Page visual identities use `page5`: ordered block type/placement/span ownership,
-links/bookmarks, exact authored controls, source-authoritative table grids and
-immediate ownership, relevant section/running structure, source/target contents
-and actual image bytes are framed in typed JSON. Page requests use
-`page-request2:` and chunk source digests use `units5:`. Older approvals are not
-migrated by editing a prefix. Rebuild/render affected pages, inspect every emitted
-page and record new evidence; unrelated-page prose edits and transient builder
-caches must not invalidate a current page.
+Page worksheet tokens bind the ordered source units and page revision. Visual
+evidence for PDF work binds the source page, target preview, report, and rendered
+images. Rebuild and render affected pages, inspect the current output, and record
+new evidence. See [review evidence and delivery](review-contracts.md).

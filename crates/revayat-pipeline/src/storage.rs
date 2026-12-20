@@ -67,3 +67,40 @@ pub(crate) fn edit_book<T>(
         None => Ok(result?),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn storage_reports_real_io_errors_and_preserves_failed_destination()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let destination = root.path().join("destination");
+        fs::create_dir(&destination)?;
+        let existing = destination.join("existing.txt");
+        fs::write(&existing, b"keep this")?;
+        assert!(matches!(read(&destination), Err(PipelineError::Io { .. })));
+        assert!(matches!(
+            write(&destination, b"replacement"),
+            Err(PipelineError::Io {
+                operation: "replace",
+                ..
+            })
+        ));
+        assert_eq!(fs::read(&existing)?, b"keep this");
+        assert_eq!(fs::read_dir(root.path())?.count(), 1);
+        assert!(matches!(
+            write(&existing.join("file"), b"cannot write"),
+            Err(PipelineError::Io {
+                operation: "create directory",
+                ..
+            })
+        ));
+        assert!(matches!(
+            read_json::<u32>(&existing),
+            Err(PipelineError::Json(_))
+        ));
+        Ok(())
+    }
+}

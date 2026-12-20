@@ -111,8 +111,9 @@ Thumbs.db
 *.pdb
 **/mutants.out*/
 rustc-ice-*.txt
-/.cargo/*
-!/.cargo/config.toml
+/.cargo/
+/.opencode/*
+!/.opencode/INSTALL.md
 **/.cargo/credentials*
 /vendor/
 *.profraw

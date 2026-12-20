@@ -432,6 +432,7 @@ pub fn install_with_bin(
             return Err(InstallError::Conflict(destination));
         }
     }
+    payload.check_sources()?;
     // Once the journal may be durable, a drop must never remove its participants.
     let _retained = temp.keep();
     save_record(&journal, &record)?;

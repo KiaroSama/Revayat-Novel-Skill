@@ -17,6 +17,10 @@ pub(crate) const MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
 pub(crate) const MAX_PIXELS: u64 = 40_000_000;
 pub(crate) const MAX_TEXT_BYTES: u64 = 16 * 1024 * 1024;
 
+#[cfg(test)]
+#[path = "../tests/internal/asset_contracts.rs"]
+mod asset_contracts;
+
 pub(crate) fn read_file(path: &Path, limit: u64) -> Result<Vec<u8>, IngestError> {
     let file = File::open(path).map_err(|e| io("open", path, e))?;
     if !file
@@ -36,7 +40,8 @@ pub(crate) fn read_file(path: &Path, limit: u64) -> Result<Vec<u8>, IngestError>
     Ok(bytes)
 }
 
-pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> Result<(), IngestError> {
+/// Publish new source material or confirm identical bytes from a previous attempt.
+pub fn write_new(path: &Path, bytes: &[u8]) -> Result<(), IngestError> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())

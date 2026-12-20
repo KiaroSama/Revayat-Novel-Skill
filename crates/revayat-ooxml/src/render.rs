@@ -1,11 +1,14 @@
 use std::{collections::BTreeMap, fmt::Write as _};
 
-use revayat_core::{Block, Orientation, PageGeometry, TableRow, TextRun, isolate_persian_line};
+use revayat_core::{
+    Block, NotePlacement, Orientation, PageGeometry, TableRow, TextRun, isolate_persian_line,
+};
 
 use crate::{
     OoxmlError,
     fonts::FONT_RUN,
-    opc::{PR, R, escape},
+    lists::Numbering,
+    opc::{PR, R, escape, note_tag},
 };
 
 #[derive(Default)]
@@ -53,27 +56,36 @@ impl Relationships {
 
 pub(crate) struct Renderer<'a> {
     assets: &'a BTreeMap<&'a str, String>,
-    notes: &'a BTreeMap<&'a str, usize>,
+    notes: &'a BTreeMap<&'a str, (usize, NotePlacement)>,
     drawing_id: usize,
     bookmark_id: usize,
     anchors: BTreeMap<&'a str, String>,
+    pub(crate) numbering: Numbering,
 }
 
 impl<'a> Renderer<'a> {
-    pub fn new(assets: &'a BTreeMap<&'a str, String>, notes: &'a BTreeMap<&'a str, usize>) -> Self {
+    pub fn new(
+        assets: &'a BTreeMap<&'a str, String>,
+        notes: &'a BTreeMap<&'a str, (usize, NotePlacement)>,
+    ) -> Self {
         Self {
             assets,
             notes,
             drawing_id: 0,
             bookmark_id: 0,
             anchors: BTreeMap::new(),
+            numbering: Numbering::default(),
         }
     }
 
     pub fn set_anchors(&mut self, blocks: &'a [Block]) {
         for block in blocks {
             match block {
-                Block::Heading { id, .. } | Block::Paragraph { id, .. } => {
+                Block::Heading { id, .. }
+                | Block::Paragraph { id, .. }
+                | Block::Image { id, .. }
+                | Block::PageBreak { id }
+                | Block::SceneBreak { id } => {
                     self.anchors.insert(id, bookmark(id));
                 }
                 Block::Table { rows, .. } => {
@@ -81,7 +93,6 @@ impl<'a> Renderer<'a> {
                         self.set_anchors(&cell.blocks);
                     }
                 }
-                _ => {}
             }
         }
     }
@@ -94,9 +105,18 @@ impl<'a> Renderer<'a> {
     ) -> Result<(), OoxmlError> {
         for block in blocks {
             match block {
-                Block::Paragraph { id, runs, .. } => {
+                Block::Paragraph {
+                    id, runs, style, ..
+                } => {
                     let text = self.runs(runs, rels)?;
-                    out.push_str(&paragraph(&self.bookmarked(id, &text), None));
+                    let properties = style
+                        .as_deref()
+                        .map_or_else(String::new, |name| self.numbering.properties(name));
+                    out.push_str(&styled_paragraph(
+                        &self.bookmarked(id, &text),
+                        style.as_deref(),
+                        &properties,
+                    ));
                 }
                 Block::Heading { id, level, runs } => {
                     let text = self.runs(runs, rels)?;
@@ -107,11 +127,11 @@ impl<'a> Renderer<'a> {
                 }
                 Block::Table { rows, .. } => self.table(out, rows, rels)?,
                 Block::Image {
+                    id,
                     asset_id,
                     width_emu,
                     height_emu,
                     caption,
-                    ..
                 } => {
                     let target = self
                         .assets
@@ -120,18 +140,22 @@ impl<'a> Renderer<'a> {
                     let rel = rels.add("image", target, false);
                     self.drawing_id += 1;
                     out.push_str(&paragraph(
-                        &drawing(self.drawing_id, &rel, *width_emu, *height_emu),
+                        &self.bookmarked(
+                            id,
+                            &drawing(self.drawing_id, &rel, *width_emu, *height_emu),
+                        ),
                         None,
                     ));
                     if !caption.is_empty() {
                         out.push_str(&paragraph(&self.runs(caption, rels)?, Some("Caption")));
                     }
                 }
-                Block::PageBreak { .. } => {
-                    out.push_str(&paragraph(r#"<w:r><w:br w:type="page"/></w:r>"#, None))
-                }
-                Block::SceneBreak { .. } => out.push_str(&paragraph(
-                    "<w:r><w:t>***</w:t></w:r>",
+                Block::PageBreak { id } => out.push_str(&paragraph(
+                    &self.bookmarked(id, r#"<w:r><w:br w:type="page"/></w:r>"#),
+                    None,
+                )),
+                Block::SceneBreak { id } => out.push_str(&paragraph(
+                    &self.bookmarked(id, "<w:r><w:t>***</w:t></w:r>"),
                     Some("RevayatSceneBreak"),
                 )),
             }
@@ -148,18 +172,32 @@ impl<'a> Renderer<'a> {
         )
     }
 
-    fn runs(&self, runs: &[TextRun], rels: &mut Relationships) -> Result<String, OoxmlError> {
+    pub(crate) fn runs(
+        &self,
+        runs: &[TextRun],
+        rels: &mut Relationships,
+    ) -> Result<String, OoxmlError> {
         let mut result = String::new();
         let mut line = Vec::new();
-        for run in runs {
-            for (i, text) in run.text.split('\n').enumerate() {
+        let lines: Vec<_> = runs
+            .iter()
+            .map(|run| {
+                if run.text.contains('\r') {
+                    std::borrow::Cow::Owned(run.text.replace("\r\n", "\n").replace('\r', "\n"))
+                } else {
+                    std::borrow::Cow::Borrowed(run.text.as_str())
+                }
+            })
+            .collect();
+        for (run, normalized) in runs.iter().zip(&lines) {
+            for (i, text) in normalized.split('\n').enumerate() {
                 if i > 0 {
                     self.line(&mut result, &line, rels)?;
                     line.clear();
                     result.push_str("<w:r><w:br/></w:r>");
                 }
                 if !text.is_empty() || (run.footnote_ref.is_some() && i == 0) {
-                    line.push((run, text.strip_suffix('\r').unwrap_or(text), i == 0));
+                    line.push((run, text, i == 0));
                 }
             }
         }
@@ -187,8 +225,31 @@ impl<'a> Renderer<'a> {
             }
             out.push_str(&literal_run("\u{200f}\u{2067}"));
         }
-        for (run, text, include_note) in items {
-            self.run(out, run, text, *include_note, rels)?;
+        for group in items.chunk_by(|left, right| left.0.hyperlink == right.0.hyperlink) {
+            let link = group[0].0.hyperlink.as_deref();
+            if let Some(link) = link {
+                if let Some(name) = link.strip_prefix('#') {
+                    let anchor = self
+                        .anchors
+                        .get(name)
+                        .ok_or_else(|| OoxmlError::Package(format!("missing bookmark {name}")))?;
+                    let _ = write!(out, r#"<w:hyperlink w:anchor="{}">"#, escape(anchor));
+                } else {
+                    if !safe_hyperlink(link) {
+                        return Err(OoxmlError::Unsupported(
+                            "unsupported external hyperlink".into(),
+                        ));
+                    }
+                    let id = rels.add("hyperlink", link, true);
+                    let _ = write!(out, r#"<w:hyperlink r:id="{id}">"#);
+                }
+            }
+            for (run, text, include_note) in group {
+                self.run(out, run, text, *include_note)?;
+            }
+            if link.is_some() {
+                out.push_str("</w:hyperlink>");
+            }
         }
         if !already {
             out.push_str(&literal_run("\u{2069}"));
@@ -202,26 +263,11 @@ impl<'a> Renderer<'a> {
         run: &TextRun,
         text: &str,
         include_note: bool,
-        rels: &mut Relationships,
     ) -> Result<(), OoxmlError> {
-        if let Some(link) = &run.hyperlink {
-            if let Some(name) = link.strip_prefix('#') {
-                let anchor = self
-                    .anchors
-                    .get(name)
-                    .ok_or_else(|| OoxmlError::Package(format!("missing bookmark {name}")))?;
-                let _ = write!(out, r#"<w:hyperlink w:anchor="{}">"#, escape(anchor));
-            } else {
-                if !safe_hyperlink(link) {
-                    return Err(OoxmlError::Unsupported(
-                        "unsupported external hyperlink".into(),
-                    ));
-                }
-                let id = rels.add("hyperlink", link, true);
-                let _ = write!(out, r#"<w:hyperlink r:id="{id}">"#);
-            }
-        }
         out.push_str("<w:r><w:rPr>");
+        if run.verbatim {
+            out.push_str(r#"<w:rStyle w:val="RevayatVerbatim"/>"#);
+        }
         out.push_str(FONT_RUN);
         if run.bold {
             out.push_str("<w:b/><w:bCs/>");
@@ -259,16 +305,14 @@ impl<'a> Renderer<'a> {
             }
         }
         if include_note && let Some(note) = &run.footnote_ref {
-            let id = self
+            let (id, placement) = self
                 .notes
                 .get(note.as_str())
                 .ok_or_else(|| OoxmlError::Package(format!("missing note {note}")))?;
-            let _ = write!(out, r#"<w:footnoteReference w:id="{id}"/>"#);
+            let tag = note_tag(*placement);
+            let _ = write!(out, r#"<w:{tag}Reference w:id="{id}"/>"#);
         }
         out.push_str("</w:r>");
-        if run.hyperlink.is_some() {
-            out.push_str("</w:hyperlink>");
-        }
         Ok(())
     }
 
@@ -278,30 +322,34 @@ impl<'a> Renderer<'a> {
         rows: &[TableRow],
         rels: &mut Relationships,
     ) -> Result<(), OoxmlError> {
-        let count = rows
-            .iter()
-            .map(|row| {
-                row.cells.iter().fold(0_u32, |sum, cell| {
-                    sum.saturating_add(cell.grid_span.unwrap_or(1))
-                })
-            })
-            .max()
-            .unwrap_or(0);
-        if count == 0 || count > 256 {
-            return Err(OoxmlError::Limit("empty or oversized table grid".into()));
-        }
         out.push_str(r#"<w:tbl><w:tblPr><w:bidiVisual/><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid>"#);
-        for _ in 0..count {
-            out.push_str(r#"<w:gridCol w:w="1440"/>"#);
-        }
+        let grid = out.len();
         out.push_str("</w:tblGrid>");
+        let mut count = 0;
         let mut active: BTreeMap<u32, (u32, u32)> = BTreeMap::new();
         for row in rows {
             out.push_str("<w:tr>");
-            if row.header {
-                out.push_str("<w:trPr><w:tblHeader/></w:trPr>");
+            if row.header || row.grid_before > 0 || row.grid_after > 0 {
+                out.push_str("<w:trPr>");
+                for (tag, value) in [
+                    ("gridBefore", row.grid_before),
+                    ("gridAfter", row.grid_after),
+                ] {
+                    if value > 0 {
+                        let _ = write!(out, r#"<w:{tag} w:val="{value}"/>"#);
+                    }
+                }
+                if row.header {
+                    out.push_str("<w:tblHeader/>");
+                }
+                out.push_str("</w:trPr>");
             }
-            let mut column = 0;
+            let mut column = row.grid_before;
+            if active.range(..column).next().is_some() {
+                return Err(OoxmlError::Package(
+                    "row grid offset overlaps an active vertical span".into(),
+                ));
+            }
             let mut cell_iter = row.cells.iter().peekable();
             let mut next = BTreeMap::new();
             while cell_iter.peek().is_some() || active.range(column..).next().is_some() {
@@ -319,7 +367,8 @@ impl<'a> Renderer<'a> {
                     .ok_or_else(|| OoxmlError::Package("invalid table row span position".into()))?;
                 let span = cell.grid_span.unwrap_or(1);
                 let vertical = cell.row_span.unwrap_or(1);
-                if column + span > 256 || active.range(column..column + span).next().is_some() {
+                let end = column.saturating_add(span);
+                if end > 256 || active.range(column..end).next().is_some() {
                     return Err(OoxmlError::Package(
                         "overlapping or oversized table spans".into(),
                     ));
@@ -336,14 +385,20 @@ impl<'a> Renderer<'a> {
                     out.push_str("<w:p/>");
                 }
                 out.push_str("</w:tc>");
-                column += span;
+                column = end;
             }
+            let end = column.saturating_add(row.grid_after);
+            if column == row.grid_before || end > 256 {
+                return Err(OoxmlError::Limit("empty or oversized table row".into()));
+            }
+            count = count.max(end);
             out.push_str("</w:tr>");
             active = next;
         }
         if !active.is_empty() {
             return Err(OoxmlError::Package("unfinished vertical table span".into()));
         }
+        out.insert_str(grid, &r#"<w:gridCol w:w="1440"/>"#.repeat(count as usize));
         out.push_str("</w:tbl>");
         Ok(())
     }
@@ -382,10 +437,16 @@ fn literal_run(text: &str) -> String {
 }
 
 pub(crate) fn paragraph(payload: &str, style: Option<&str>) -> String {
+    styled_paragraph(payload, style, "")
+}
+
+fn styled_paragraph(payload: &str, style: Option<&str>, properties: &str) -> String {
     let style = style.map_or_else(String::new, |name| {
         format!(r#"<w:pStyle w:val="{}"/>"#, escape(name))
     });
-    format!(r#"<w:p><w:pPr>{style}<w:bidi/><w:jc w:val="start"/></w:pPr>{payload}</w:p>"#)
+    format!(
+        r#"<w:p><w:pPr>{style}{properties}<w:bidi/><w:jc w:val="start"/></w:pPr>{payload}</w:p>"#
+    )
 }
 
 pub(crate) fn geometry(g: &PageGeometry, headers: &str) -> String {

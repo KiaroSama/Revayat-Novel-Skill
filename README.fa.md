@@ -1,17 +1,19 @@
 <div dir="rtl" lang="fa">
 
+<p align="center"><img src="crates/revayat-cli/assets/Logo.png" width="240" alt="Revayat Novel"></p>
+
 <h1 align="center">‏⁧روایت · Revayat Novel⁩</h1>
 
 <div align="center">
 
 [![CI](https://img.shields.io/github/actions/workflow/status/KiaroSama/Revayat-Novel-Skill/ci.yml?style=flat-square&color=16a34a&label=CI)](.github/workflows/ci.yml)
-[![CodeQL](https://img.shields.io/github/actions/workflow/status/KiaroSama/Revayat-Novel-Skill/codeql.yml?style=flat-square&color=0d9488&label=CodeQL)](.github/workflows/codeql.yml)
+[![Workspace function coverage](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.github.com%2Frepos%2FKiaroSama%2FRevayat-Novel-Skill%2Fcommits%2Fmain%2Fstatus&query=%24.statuses%5B0%5D.description&label=coverage&style=flat-square&color=047857)](https://github.com/KiaroSama/Revayat-Novel-Skill/actions/workflows/ci.yml)
 [![Gitleaks](https://img.shields.io/github/actions/workflow/status/KiaroSama/Revayat-Novel-Skill/gitleaks.yml?style=flat-square&color=2563eb&label=Gitleaks)](.github/workflows/gitleaks.yml)
 [![License](https://img.shields.io/github/license/KiaroSama/Revayat-Novel-Skill?style=flat-square&color=4f46e5)](LICENSE)
 [![Latest Git tag](https://img.shields.io/github/v/tag/KiaroSama/Revayat-Novel-Skill?style=flat-square&color=7c3aed&label=Version)](#releases-and-tags)
-[![Rust 1.100.0](https://img.shields.io/badge/Rust-1.100.0-8b5cf6)](#installation)
+[![Rust 1.100.1](https://img.shields.io/badge/Rust-1.100.1-8b5cf6)](#installation)
 [![64-bit Windows and Linux](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%2864--bit%29-0891b2)](#installation)
-[![Five plugin formats](https://img.shields.io/badge/Plugins-5%20formats-0284c7)](#plugin-formats)
+[![Plugin formats](https://img.shields.io/badge/Plugins-multi--host-0284c7)](#plugin-formats)
 [![Bundled Vazirmatn v33.003](https://img.shields.io/badge/Font-Vazirmatn%20v33.003-059669)](#vazirmatn-font)
 [![Six-stage multi-agent workflow](https://img.shields.io/badge/Workflow-6--stage%20multi--agent-d97706)](#six-stage-workflow)
 [![Repository size](https://img.shields.io/github/repo-size/KiaroSama/Revayat-Novel-Skill?style=flat-square&color=ca8a04)](#repository-layout)
@@ -31,7 +33,7 @@
 
 ## ‏⁧نصب⁩
 
-‏⁧فایل اجرایی `revayat-novel` برای ویندوز و لینوکس ۶۴ بیتی، روی پردازنده‌های `x64` و `arm64`، ساخته می‌شود. نصب افزونه جای نصب فایل اجرایی را نمی‌گیرد. اگر در [انتشارها](https://github.com/KiaroSama/Revayat-Novel-Skill/releases) بستهٔ امضاشده‌ای برای دستگاه شما هست، طبق راهنمای همان انتشار پیش بروید. اگر از روی کد می‌سازید، `Rust 1.100.0` را با [rustup](https://rustup.rs/) نصب کنید. در لینوکس به ابزارهای ساخت بومی و در ویندوز به ابزارهای ساخت ویژوال استودیو با مؤلفهٔ `C++` و `Windows SDK` نیاز دارید. ممکن است وابستگی‌های ارتباط رمزنگاری‌شده به `CMake` هم نیاز داشته باشند.⁩
+‏⁧فایل اجرایی `revayat-novel` برای ویندوز و لینوکس ۶۴ بیتی، روی پردازنده‌های `x64` و `arm64`، ساخته می‌شود. نصب افزونه جای نصب فایل اجرایی را نمی‌گیرد. اگر در [انتشارها](https://github.com/KiaroSama/Revayat-Novel-Skill/releases) بستهٔ امضاشده‌ای برای دستگاه شما هست، طبق راهنمای همان انتشار پیش بروید. اگر از روی کد می‌سازید، `Rust 1.100.1` را با [rustup](https://rustup.rs/) نصب کنید. در لینوکس به ابزارهای ساخت بومی و در ویندوز به ابزارهای ساخت ویژوال استودیو با مؤلفهٔ `C++` و `Windows SDK` نیاز دارید. ممکن است وابستگی‌های ارتباط رمزنگاری‌شده به `CMake` هم نیاز داشته باشند.⁩
 
 ‏⁧در لینوکس، از پوشهٔ اصلی مخزن اجرا کنید:⁩
 
@@ -56,6 +58,12 @@ Copy-Item target/release/revayat-novel.exe bin
 
 ‏⁧دستور `doctor --json` معماری ساخت، وضعیت قلم‌ها و پرونده‌های افزونه و ابزارهای اختیاری را گزارش می‌کند. برای بازشناسی متن اسکن، `Tesseract` را با بسته‌های زبان انگلیسی (`eng`) و فارسی (`fas`) نصب کنید. برای بازبینی ظاهر سند به `LibreOffice` (`soffice`) یا مایکروسافت ورد در ویندوز نیاز دارید. نبود این ابزارها بررسی همان مرحله را محدود می‌کند؛ خود برنامه همچنان اجرا می‌شود.⁩
 
+## انتخاب پردازنده
+
+حالت پیش‌فرض `--device cpu` است. با `--device gpu` برنامه برای تشخیص رنگ، پاک‌سازی اسکن و ترکیب تصویر با زمینهٔ سفید در بازبینی صفحه، از کارت گرافیک کمک می‌گیرد. اگر دستگاه سازگار پیدا نشود یا پردازش شکست بخورد، برنامه دلیل را گزارش می‌کند و به پردازندهٔ مرکزی برمی‌گردد. این گزینه تنظیمات ورد، ابزار تشخیص متن یا مدل ترجمه را تغییر نمی‌دهد.
+
+برای بازبینی هر صفحهٔ پی‌دی‌اف، پس از ساخت پیش‌نمایش دستور `pages render WORK PAGE` را اجرا کنید. پوشهٔ کار شامل نسخه‌ای از کتاب و تصاویر صفحه‌هاست. آن را خصوصی نگه دارید. [راهنمای بازبینی](docs/editorial.md) قالب گزارش‌ها را توضیح می‌دهد.
+
 <a id="plugin-formats"></a>
 
 ## ‏⁧قالب‌های افزونه⁩
@@ -65,6 +73,8 @@ Copy-Item target/release/revayat-novel.exe bin
 - Cursor: [Plugin](.cursor-plugin/plugin.json), [marketplace](.cursor-plugin/marketplace.json)
 - Antigravity: [Plugin](.antigravity-plugin/plugin.json)
 - Agent Plugins: [Standard manifest](plugin.json)
+- [Copilot](.copilot-plugin/plugin.json) · [Devin](.devin-plugin/plugin.json) · [Kimi](.kimi-plugin/plugin.json) · [Gemini CLI](gemini-extension.json) · [Muse](.muse-plugin/plugin.json)
+- [Hermes](.hermes-plugin/INSTALL.md) · [OpenCode](.opencode/INSTALL.md) · [Pi](.pi/extensions/INSTALL.md)
 
 ‏⁧برای نصب در `Claude Code`، اول بازارچه و بعد خود افزونه را اضافه کنید:⁩
 
@@ -73,7 +83,7 @@ Copy-Item target/release/revayat-novel.exe bin
 /plugin install revayat-novel@revayat-novel-skill
 ```
 
-‏⁧برای شروع ترجمه از `/revayat-novel:translate-book`، برای ادامه از `/revayat-novel:revayat-novel-resume` و برای بررسی سند از `/revayat-novel:revayat-novel-qa` استفاده کنید. اسکیل‌های ویرایش [`persian`، `great-russian` و `humanizer` نسخهٔ `4.0.0`](skills/README.md) هم در بسته هستند. اسکیل را با توجه به زبان نثر انتخاب کنید؛ خروجی ترجمهٔ کتاب همیشه فارسی است.⁩
+‏⁧برای شروع ترجمه از `/revayat-novel:translate-book`، برای ادامه از `/revayat-novel:revayat-novel-resume` و برای بررسی سند از `/revayat-novel:revayat-novel-qa` استفاده کنید. اسکیل‌های ویرایش [`persian`، `great-russian` و `humanizer` نسخهٔ `5.0.2`](skills/README.md) هم در بسته هستند. اسکیل را با توجه به زبان نثر انتخاب کنید؛ خروجی ترجمهٔ کتاب همیشه فارسی است.⁩
 
 <a id="vazirmatn-font"></a>
 
@@ -139,7 +149,7 @@ revayat-novel eval-score --answers "evaluation-answers.json"
 
 ## ‏⁧انتشارها و تگ‌ها⁩
 
-‏⁧وقتی تگ توضیح‌داری مثل `v3.0.0` را در گیت منتشر کنیم، نشان `Version` خودکار از [تگ‌های گیت](https://github.com/KiaroSama/Revayat-Novel-Skill/tags) به‌روز می‌شود. بسته‌ها را از [صفحهٔ انتشارهای گیت‌هاب](https://github.com/KiaroSama/Revayat-Novel-Skill/releases) بگیرید.⁩
+‏⁧وقتی تگ توضیح‌داری مثل `3.5` را در گیت منتشر کنیم، نشان `Version` خودکار از [تگ‌های گیت](https://github.com/KiaroSama/Revayat-Novel-Skill/tags) به‌روز می‌شود. بسته‌ها را از [صفحهٔ انتشارهای گیت‌هاب](https://github.com/KiaroSama/Revayat-Novel-Skill/releases) بگیرید.⁩
 
 ‏⁧گردش کار انتشار، فایل‌های اجرایی را در محیط محافظت‌شدهٔ `revayat-novel-signing` در `GitHub Actions` امضا می‌کند. [راهنمای بررسی امضا](docs/signing/README.md) توضیح می‌دهد چطور امضای `Authenticode` در ویندوز، امضای `Ed25519` در لینوکس، هش‌های `SHA256SUMS.txt` و گواهی گیت‌هاب دربارهٔ منشأ ساخت را بررسی کنید.⁩
 

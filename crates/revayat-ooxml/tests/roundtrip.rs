@@ -1,11 +1,12 @@
-use std::{fs, path::Path};
+use std::{fs, io::Write, path::Path};
 
 use image::{ImageFormat, Rgb, RgbImage};
 use revayat_core::{
-    AssetRecord, Block, BookDocument, Chapter, Footnote, FootnoteOrigin, SourceFormat, TableCell,
-    TableRow, TextRun, sha256_bytes,
+    AssetRecord, Block, BookDocument, Chapter, Footnote, FootnoteOrigin, ListLabel, ListStyle,
+    NotePlacement, SourceFormat, TableCell, TableRow, TextRun, sha256_bytes,
 };
 use revayat_ooxml::{BuildOptions, Package, build_docx, check_docx, read_docx};
+use zip::{ZipWriter, write::SimpleFileOptions};
 
 fn run(text: &str) -> TextRun {
     TextRun {
@@ -62,6 +63,10 @@ fn fixture(assets: &Path) -> Result<(BookDocument, Vec<u8>), Box<dyn std::error:
                         hyperlink: Some("https://example.org/name?a=b&c=d".into()),
                         ..run("Alice")
                     },
+                    TextRun {
+                        hyperlink: Some("https://example.org/name?a=b&c=d".into()),
+                        ..run(" Smith")
+                    },
                     run(" به خانه برگشت."),
                     TextRun {
                         footnote_ref: Some("fn0001".into()),
@@ -77,6 +82,7 @@ fn fixture(assets: &Path) -> Result<(BookDocument, Vec<u8>), Box<dyn std::error:
                         blocks: vec![paragraph("cell", vec![run("سلول")])],
                         ..TableCell::default()
                     }],
+                    ..TableRow::default()
                 }],
             },
             Block::Image {
@@ -95,6 +101,7 @@ fn fixture(assets: &Path) -> Result<(BookDocument, Vec<u8>), Box<dyn std::error:
         origin_chapter: Some("ch1".into()),
         anchor_block: Some("p1".into()),
         origin: FootnoteOrigin::Source,
+        placement: NotePlacement::Footnote,
     });
     Ok((book, bytes))
 }
@@ -117,6 +124,7 @@ fn book_roundtrip_preserves_media_styles_notes_navigation_and_isolation()
     )?;
     let mut pkg = Package::open(&output)?;
     let main = String::from_utf8(pkg.read("word/document.xml")?)?;
+    assert_eq!(main.matches("<w:hyperlink r:id=").count(), 1);
     for bit in [
         "w:bidi",
         "w:val=\"start\"",
@@ -170,6 +178,360 @@ fn book_roundtrip_preserves_media_styles_notes_navigation_and_isolation()
                 && r.superscript
                 && r.hyperlink.is_some())
     );
+    Ok(())
+}
+
+fn rewrite_part(
+    source: &Path,
+    output: &Path,
+    part: &str,
+    change: impl FnOnce(String) -> String,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut package = Package::open(source)?;
+    let parts: Vec<_> = package.names().map(str::to_owned).collect();
+    let body = change(String::from_utf8(package.read(part)?)?).into_bytes();
+    let mut zip = ZipWriter::new(fs::File::create(output)?);
+    for name in parts {
+        zip.start_file(&name, SimpleFileOptions::default())?;
+        if name == part {
+            zip.write_all(&body)?;
+        } else {
+            zip.write_all(&package.read(&name)?)?;
+        }
+    }
+    zip.finish()?;
+    Ok(())
+}
+
+#[test]
+fn docx_qa_detects_publication_text_and_native_control_changes()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let assets = temp.path().join("assets");
+    let (mut book, _) = fixture(&assets)?;
+    book.footnotes[0].blocks[0] = paragraph("note", vec![run("\nیادداشت\tخط\n")]);
+    let Block::Table { rows, .. } = &mut book.chapters[0].blocks[2] else {
+        return Err("missing fixture table".into());
+    };
+    rows[0].cells[0].blocks.push(Block::Table {
+        id: "nested".into(),
+        rows: vec![TableRow {
+            cells: vec![TableCell {
+                blocks: vec![paragraph("nested-cell", vec![run("درون")])],
+                ..TableCell::default()
+            }],
+            ..TableRow::default()
+        }],
+    });
+    let good = temp.path().join("good.docx");
+    let mutated = temp.path().join("mutated.docx");
+    build_docx(
+        &book,
+        &good,
+        &BuildOptions {
+            assets_dir: assets,
+            ..BuildOptions::default()
+        },
+    )?;
+    let positive = check_docx(&good, Some(&book))?;
+    assert!(positive.summary(None).ok, "{:?}", positive.findings);
+    rewrite_part(&good, &mutated, "word/footnotes.xml", |xml| {
+        xml.replace("<w:tab/>", "")
+    })?;
+    let changed_note = check_docx(&mutated, Some(&book))?;
+    assert!(
+        changed_note
+            .findings
+            .iter()
+            .any(|finding| finding.code == "publication-text")
+    );
+    rewrite_part(&good, &mutated, "word/document.xml", |xml| {
+        xml.replace("سلول", "دیگر")
+    })?;
+    let changed_body = check_docx(&mutated, Some(&book))?;
+    assert!(
+        changed_body
+            .findings
+            .iter()
+            .any(|finding| finding.code == "publication-text")
+    );
+    rewrite_part(&good, &mutated, "word/document.xml", |xml| {
+        let note = r#"<w:footnoteReference w:id="1"/>"#;
+        xml.replace(note, "")
+            .replace("سلول</w:t>", &format!("سلول</w:t>{note}"))
+    })?;
+    let moved_note = check_docx(&mutated, Some(&book))?;
+    assert!(
+        moved_note
+            .findings
+            .iter()
+            .any(|finding| finding.code == "wrong-footnote-anchor")
+    );
+    rewrite_part(&good, &mutated, "word/document.xml", |xml| {
+        xml.replace("</w:tbl><w:p/></w:tc>", "</w:tbl></w:tc>")
+    })?;
+    let missing_terminator = check_docx(&mutated, Some(&book))?;
+    assert!(
+        missing_terminator
+            .findings
+            .iter()
+            .any(|finding| finding.code == "table-cell-terminal-paragraph")
+    );
+    Ok(())
+}
+
+#[test]
+fn docx_qa_checks_which_image_is_at_each_bookmark() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let assets = temp.path().join("assets");
+    let (mut book, _) = fixture(&assets)?;
+    let image = assets.join("second.png");
+    RgbImage::from_pixel(13, 7, Rgb([30, 20, 10])).save_with_format(&image, ImageFormat::Png)?;
+    let mut second = book.assets[0].clone();
+    second.id = "asset2".into();
+    second.rel_path = "second.png".into();
+    second.sha256 = sha256_bytes(&fs::read(image)?);
+    book.assets.push(second);
+    book.chapters[0].blocks.push(Block::Image {
+        id: "image-two".into(),
+        asset_id: "asset2".into(),
+        width_emu: 130_000,
+        height_emu: 70_000,
+        caption: Vec::new(),
+    });
+    let good = temp.path().join("good.docx");
+    let swapped = temp.path().join("swapped.docx");
+    build_docx(
+        &book,
+        &good,
+        &BuildOptions {
+            assets_dir: assets,
+            ..BuildOptions::default()
+        },
+    )?;
+    let positive = check_docx(&good, Some(&book))?;
+    assert!(positive.summary(None).ok, "{:?}", positive.findings);
+    let mut package = Package::open(&good)?;
+    let xml = String::from_utf8(package.read("word/document.xml")?)?;
+    let xml = roxmltree::Document::parse(&xml)?;
+    let images = revayat_ooxml::drawing_extents(xml.root_element())?;
+    assert_eq!(images.len(), 2);
+    let embeds: Vec<_> = images
+        .iter()
+        .map(|image| format!(r#"r:embed="{}""#, image.id))
+        .collect();
+    rewrite_part(&good, &swapped, "word/document.xml", |xml| {
+        xml.replace(&embeds[0], "REVAYAT_TEST_FIRST_EMBED")
+            .replace(&embeds[1], &embeds[0])
+            .replace("REVAYAT_TEST_FIRST_EMBED", &embeds[1])
+    })?;
+    let report = check_docx(&swapped, Some(&book))?;
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.code == "image-integrity")
+    );
+    Ok(())
+}
+
+#[test]
+fn docx_intake_allocates_each_repeated_note_occurrence() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let assets = temp.path().join("assets");
+    let (book, _) = fixture(&assets)?;
+    let good = temp.path().join("good.docx");
+    let repeated = temp.path().join("repeated.docx");
+    build_docx(
+        &book,
+        &good,
+        &BuildOptions {
+            assets_dir: assets,
+            ..BuildOptions::default()
+        },
+    )?;
+    rewrite_part(&good, &repeated, "word/document.xml", |xml| {
+        xml.replace(
+            r#"<w:footnoteReference w:id="1"/>"#,
+            r#"<w:footnoteReference w:id="1"/><w:footnoteReference w:id="1"/>"#,
+        )
+    })?;
+    let extracted = read_docx(&repeated, &temp.path().join("extracted"))?;
+    assert_eq!(extracted.footnotes.len(), 2);
+    assert_eq!(
+        extracted.footnotes[0].anchor_block,
+        extracted.footnotes[1].anchor_block
+    );
+    assert_ne!(
+        extracted.footnotes[0].blocks[0].id(),
+        extracted.footnotes[1].blocks[0].id()
+    );
+    Ok(())
+}
+
+#[test]
+fn offset_grid_and_endnote_keep_their_native_placement() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let assets = temp.path().join("assets");
+    let (mut book, _) = fixture(&assets)?;
+    let Block::Table { rows, .. } = &mut book.chapters[0].blocks[2] else {
+        return Err("missing fixture table".into());
+    };
+    rows[0].grid_before = 1;
+    rows[0].grid_after = 2;
+    rows[0].cells[0].grid_span = Some(2);
+    rows[0].cells[0].row_span = Some(2);
+    rows.push(TableRow {
+        grid_before: 1,
+        grid_after: 2,
+        ..TableRow::default()
+    });
+    let Block::Paragraph { runs, .. } = &mut book.chapters[0].blocks[1] else {
+        return Err("missing fixture paragraph".into());
+    };
+    runs.push(TextRun {
+        footnote_ref: Some("fn0002".into()),
+        ..run(" پایان")
+    });
+    book.footnotes.push(Footnote {
+        id: "fn0002".into(),
+        number: 2,
+        blocks: vec![paragraph("endnote", vec![run("یادداشت پایانی")])],
+        placement: NotePlacement::Endnote,
+        origin_chapter: Some("ch1".into()),
+        anchor_block: Some("p1".into()),
+        ..Footnote::default()
+    });
+    let good = temp.path().join("native.docx");
+    let mutated = temp.path().join("mutated.docx");
+    build_docx(
+        &book,
+        &good,
+        &BuildOptions {
+            assets_dir: assets,
+            ..BuildOptions::default()
+        },
+    )?;
+    let checked = check_docx(&good, Some(&book))?;
+    assert!(checked.summary(None).ok, "{:?}", checked.findings);
+    let mut package = Package::open(&good)?;
+    let main = String::from_utf8(package.read("word/document.xml")?)?;
+    assert!(main.contains(r#"<w:endnoteReference w:id="2"/>"#));
+    assert!(main.contains(r#"<w:gridBefore w:val="1"/><w:gridAfter w:val="2"/>"#));
+    let endnotes = String::from_utf8(package.read("word/endnotes.xml")?)?;
+    assert!(endnotes.contains("<w:endnoteRef/>") && endnotes.contains("یادداشت پایانی"));
+    let extracted = read_docx(&good, &temp.path().join("extracted"))?;
+    assert_eq!(extracted.footnotes[0].placement, NotePlacement::Footnote);
+    assert_eq!(extracted.footnotes[1].placement, NotePlacement::Endnote);
+    let rows = extracted
+        .chapters
+        .iter()
+        .flat_map(|chapter| &chapter.blocks)
+        .find_map(|block| {
+            if let Block::Table { rows, .. } = block {
+                Some(rows)
+            } else {
+                None
+            }
+        })
+        .ok_or("missing reimported table")?;
+    assert_eq!(
+        rows.iter()
+            .map(|row| (row.grid_before, row.grid_after))
+            .collect::<Vec<_>>(),
+        [(1, 2), (1, 2)]
+    );
+    assert_eq!(rows[0].cells[0].row_span, Some(2));
+    assert!(rows[1].cells.is_empty());
+    rewrite_part(&good, &mutated, "word/document.xml", |xml| {
+        xml.replacen(r#"<w:gridBefore w:val="1"/>"#, "", 1)
+            .replace("w:endnoteReference", "w:footnoteReference")
+    })?;
+    let corrupt = check_docx(&mutated, Some(&book))?;
+    assert!(
+        corrupt
+            .findings
+            .iter()
+            .any(|finding| finding.code == "table-structure")
+    );
+    assert!(
+        corrupt
+            .findings
+            .iter()
+            .any(|finding| finding.code == "wrong-footnote-anchor")
+    );
+    assert!(read_docx(&mutated, &temp.path().join("refused")).is_err());
+    Ok(())
+}
+
+#[test]
+fn docx_publishes_nested_list_labels_as_native_numbering() -> Result<(), Box<dyn std::error::Error>>
+{
+    let temp = tempfile::tempdir()?;
+    let assets = temp.path().join("assets");
+    let (mut book, _) = fixture(&assets)?;
+    let labels = [
+        ListStyle {
+            level: 1,
+            label: ListLabel::Number(4),
+        },
+        ListStyle {
+            level: 2,
+            label: ListLabel::Bullet,
+        },
+        ListStyle {
+            level: 1,
+            label: ListLabel::Continuation,
+        },
+        ListStyle {
+            level: 1,
+            label: ListLabel::Number(5),
+        },
+    ];
+    for (index, label) in labels.iter().enumerate() {
+        book.chapters[0].blocks.push(Block::Paragraph {
+            id: format!("list-{index}"),
+            runs: vec![run("متن")],
+            style: Some(label.paragraph_style()),
+            align: None,
+            rtl: true,
+        });
+    }
+    let path = temp.path().join("lists.docx");
+    build_docx(
+        &book,
+        &path,
+        &BuildOptions {
+            assets_dir: assets,
+            ..BuildOptions::default()
+        },
+    )?;
+    assert!(check_docx(&path, Some(&book))?.summary(None).ok);
+    let mut package = Package::open(&path)?;
+    let document = String::from_utf8(package.read("word/document.xml")?)?;
+    let numbering = String::from_utf8(package.read("word/numbering.xml")?)?;
+    assert_eq!(document.matches("<w:numPr>").count(), 3);
+    assert!(document.contains(r#"<w:ilvl w:val="1"/><w:numId w:val="2"/>"#));
+    assert!(numbering.contains(r#"<w:num w:numId="2"><w:abstractNumId w:val="1"/>"#));
+    assert!(numbering.contains(r#"<w:startOverride w:val="4"/>"#));
+    assert!(numbering.contains(r#"<w:startOverride w:val="5"/>"#));
+    let extracted = read_docx(&path, &temp.path().join("extracted"))?;
+    let found: Vec<_> = extracted
+        .chapters
+        .iter()
+        .flat_map(|chapter| &chapter.blocks)
+        .filter_map(|block| {
+            if let Block::Paragraph {
+                style: Some(style), ..
+            } = block
+            {
+                ListStyle::from_style(style)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(found, labels);
     Ok(())
 }
 
@@ -232,3 +594,6 @@ fn namespaced_helpers_resolve_real_parts() -> Result<(), Box<dyn std::error::Err
     assert!(drawing_extents(doc.root_element())?.is_empty());
     Ok(())
 }
+
+#[path = "roundtrip/damaged.rs"]
+mod damaged;

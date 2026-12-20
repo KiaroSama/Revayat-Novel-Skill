@@ -85,6 +85,10 @@ pub struct PageRecord {
     pub translation: Option<String>,
     pub render: Option<String>,
     pub qa: Option<String>,
+    #[serde(default)]
+    pub attempts: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_failure: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,6 +156,8 @@ impl RunState {
                 translation: None,
                 render: None,
                 qa: None,
+                attempts: 0,
+                last_failure: None,
             },
         );
         Ok(true)

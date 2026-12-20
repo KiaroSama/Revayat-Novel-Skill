@@ -254,6 +254,15 @@ pub fn run_tesseract_tsv(
         return Err(IngestError::Timeout("tesseract"));
     }
     let tool = locate_tesseract().ok_or(IngestError::ToolMissing("tesseract"))?;
+    recognize(&tool, image, lang, timeout_secs)
+}
+
+fn recognize(
+    tool: &Path,
+    image: &Path,
+    lang: &str,
+    timeout_secs: u64,
+) -> Result<OcrPage, IngestError> {
     let absolute = image.canonicalize().map_err(|e| io("resolve", image, e))?;
     crate::assets::dimensions(&read_file(&absolute, MAX_IMAGE_BYTES)?)?;
     let mut output = tempfile::tempfile().map_err(|e| io("stage OCR output for", image, e))?;
@@ -492,3 +501,7 @@ fn read_mineru(path: &Path, assets_dir: Option<&Path>) -> Result<BookDocument, I
     book.validate()?;
     Ok(book)
 }
+
+#[cfg(test)]
+#[path = "../tests/internal/ocr_process_contract.rs"]
+mod ocr_process_contract;

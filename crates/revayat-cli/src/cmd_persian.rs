@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand, ValueEnum};
-use revayat_core::{BOOK_FILENAME, load_book, save_book};
+use revayat_core::{BOOK_FILENAME, CoreError, load_book, update_book};
 use revayat_persian::{
     falint, glossary, glossentry, lookup,
     persian_lint::{self, Digits},
@@ -107,7 +107,7 @@ pub enum GlossaryCmd {
         #[arg(long)]
         glossary: PathBuf,
     },
-    /// Check glossary voice/policy consistency and first-mention rules
+    /// Check locked renderings, voice policy, and first-mention rules against the book
     Check {
         work: PathBuf,
         #[arg(long)]
@@ -219,13 +219,14 @@ pub fn run_falint(cmd: FalintCmd) -> Result<u8> {
             json,
         } => {
             let path = work.join(BOOK_FILENAME);
-            let mut book = load_book(&path)?;
             let mut options = falint::Options::default();
             if keep_digits {
                 options.persian_digits = false;
             }
-            let changes = falint::fix_book(&mut book, &options)?;
-            save_book(&path, &book)?;
+            let changes = update_book(&path, |book| {
+                falint::fix_book(book, &options)
+                    .map_err(|error| CoreError::InvalidBook(error.to_string()))
+            })?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&changes)?);
             } else {
@@ -303,12 +304,15 @@ pub fn run_glossary(cmd: GlossaryCmd) -> Result<u8> {
             Ok(0)
         }
         GlossaryCmd::Check {
-            work: _,
+            work,
             glossary: glossary_path,
             json,
         } => {
+            load_book(work.join(BOOK_FILENAME))?;
+            fs::metadata(&glossary_path)
+                .with_context(|| format!("read glossary {}", glossary_path.display()))?;
             let g = glossentry::load(&glossary_path)?;
-            let problems = glossary::voice_problems(&g);
+            let problems = revayat_pipeline::editorial::glossary_review(&work, &g)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&problems)?);
             } else if problems.is_empty() {
