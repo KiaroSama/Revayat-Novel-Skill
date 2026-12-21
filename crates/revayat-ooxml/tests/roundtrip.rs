@@ -8,6 +8,11 @@ use revayat_core::{
 use revayat_ooxml::{BuildOptions, Package, build_docx, check_docx, read_docx};
 use zip::{ZipWriter, write::SimpleFileOptions};
 
+#[path = "roundtrip/chapter_titles.rs"]
+mod chapter_titles;
+#[path = "roundtrip/image_reuse.rs"]
+mod image_reuse;
+
 fn run(text: &str) -> TextRun {
     TextRun {
         text: text.into(),
@@ -200,6 +205,85 @@ fn rewrite_part(
         }
     }
     zip.finish()?;
+    Ok(())
+}
+
+#[test]
+fn word_breaks_case() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let assets = temp.path().join("assets");
+    let (mut book, _) = fixture(&assets)?;
+    book.chapters[0].blocks.push(Block::PageBreak {
+        id: "page-break".into(),
+    });
+    let good = temp.path().join("good.docx");
+    let mutated = temp.path().join("mutated.docx");
+    build_docx(
+        &book,
+        &good,
+        &BuildOptions {
+            assets_dir: assets,
+            ..Default::default()
+        },
+    )?;
+    let original = r#"<w:br w:type="page"/>"#;
+    for replacement in [r#"<w:br w:type="textWrapping"/>"#, "<w:cr/>"] {
+        rewrite_part(&good, &mutated, "word/document.xml", |xml| {
+            assert!(xml.contains(original));
+            xml.replace(original, replacement)
+        })?;
+        let report = check_docx(&mutated, Some(&book))?;
+        assert!(
+            report.findings.iter().any(|f| f.code == "publication-text"),
+            "{replacement}: {report:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn word_breaks_control() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let assets = temp.path().join("assets");
+    let (mut book, _) = fixture(&assets)?;
+    book.chapters[0].blocks.extend([
+        Block::PageBreak {
+            id: "section-break".into(),
+        },
+        paragraph("soft-break", vec![run("one\ntwo")]),
+    ]);
+    book.sections = vec![
+        revayat_core::DocumentSection {
+            end: 5,
+            ..Default::default()
+        },
+        revayat_core::DocumentSection {
+            index: 1,
+            end: 6,
+            ..Default::default()
+        },
+    ];
+    let good = temp.path().join("good.docx");
+    let soft = temp.path().join("soft.docx");
+    build_docx(
+        &book,
+        &good,
+        &BuildOptions {
+            assets_dir: assets,
+            ..Default::default()
+        },
+    )?;
+    let xml = Package::open(&good)?.xml("word/document.xml")?;
+    assert!(xml.contains("RevayatSectionPage"));
+    assert!(!xml.contains(r#"w:type="page""#));
+    for replacement in ["<w:br/>", r#"<w:br w:type="textWrapping"/>"#, "<w:cr/>"] {
+        rewrite_part(&good, &soft, "word/document.xml", |xml| {
+            assert!(xml.contains("<w:br/>"));
+            xml.replace("<w:br/>", replacement)
+        })?;
+        let report = check_docx(&soft, Some(&book))?;
+        assert!(report.summary(None).ok, "{replacement}: {report:?}");
+    }
     Ok(())
 }
 
@@ -598,5 +682,20 @@ fn namespaced_helpers_resolve_real_parts() -> Result<(), Box<dyn std::error::Err
 #[path = "roundtrip/damaged.rs"]
 mod damaged;
 
+#[path = "roundtrip/drawing.rs"]
+mod drawing;
+
+#[path = "roundtrip/numbering.rs"]
+mod numbering;
+
+#[path = "roundtrip/table_ownership.rs"]
+mod table_ownership;
+
 #[path = "roundtrip/sections.rs"]
 mod sections;
+
+#[path = "roundtrip/styles.rs"]
+mod styles;
+
+#[path = "roundtrip/run_evidence.rs"]
+mod run_evidence;

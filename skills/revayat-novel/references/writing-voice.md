@@ -51,6 +51,16 @@ inscriptions, citations and narration with a single emphasized word in their
 own register. Read across page and worksheet boundaries before judging a
 turn. Preserve the emphasis on its Persian equivalent.
 
+For an optional separate speech review, run `revayat-novel speech-review view
+<work>`. It groups quotation and italic spans by unit ID, including passages
+split by a page break. Read the surrounding scene and classify each candidate
+as spoken, inner thought, narrative, title, or unknown. Save the decisions
+with `revayat-novel speech-review record <work> --review <review.json>` and check
+them with `revayat-novel speech-review status <work>`. Generate a fresh view
+after an edit. Continue to use the fluency workflow for any proposed prose
+changes. The review JSON contains the view's `request`, a `reviewer` name,
+and `decisions` with one `candidate` ID and `classification` per entry.
+
 ## Persian Writing guide
 
 1. Give narration a natural written cadence suited to the source. Use a plain

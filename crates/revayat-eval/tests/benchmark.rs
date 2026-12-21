@@ -1,6 +1,10 @@
 use revayat_eval::{Verdict, adjudicate, grade, grade_one, load_cases, normalise};
 use serde_json::json;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, OpenOptions},
+    path::{Path, PathBuf},
+};
 
 #[test]
 fn all_28_cases_pass_accepted_controls_and_fail_wrong_controls()
@@ -70,4 +74,68 @@ fn adjudication_rejects_duplicate_keys_at_any_depth() {
     assert!(
         matches!(result, Err(adjudicate::Error::Invalid(message)) if message == "Duplicate review JSON key")
     );
+}
+
+struct ScoreInput(PathBuf);
+
+impl Drop for ScoreInput {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+#[test]
+fn score_inputs_case() -> Result<(), Box<dyn std::error::Error>> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!(".score-input-{}.json", std::process::id()));
+    OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&path)?;
+    let input = ScoreInput(path);
+    let benchmark = load_cases(None)?;
+    let mut invalid = Vec::new();
+    for (label, data) in [
+        (
+            "empty",
+            serde_json::to_vec(&json!({"schema": benchmark.schema, "cases": []}))?,
+        ),
+        (
+            "unsupported schema",
+            serde_json::to_vec(&json!({"schema": "test@0", "cases": [&benchmark.cases[0]]}))?,
+        ),
+        (
+            "repeated IDs",
+            serde_json::to_vec(
+                &json!({"schema": benchmark.schema, "cases": [&benchmark.cases[0], &benchmark.cases[0]]}),
+            )?,
+        ),
+        ("oversize", {
+            let mut bytes = serde_json::to_vec(&benchmark)?;
+            bytes.resize(1_024 * 1_024 + 1, b' ');
+            bytes
+        }),
+    ] {
+        fs::write(&input.0, data)?;
+        if load_cases(Some(&input.0)).is_ok() {
+            invalid.push(label);
+        }
+    }
+    assert!(invalid.is_empty(), "accepted invalid inputs: {invalid:?}");
+    Ok(())
+}
+
+#[test]
+fn score_inputs_control() -> Result<(), Box<dyn std::error::Error>> {
+    let benchmark = load_cases(None)?;
+    let first = &benchmark.cases[0];
+    for answer in ["", "An unseen rendering"] {
+        let report = grade(
+            &benchmark,
+            &BTreeMap::from([(first.id.clone(), answer.to_owned())]),
+        );
+        assert_eq!(report.cases[0].verdict, Verdict::Unknown);
+        assert!(!report.has_failures());
+    }
+    Ok(())
 }

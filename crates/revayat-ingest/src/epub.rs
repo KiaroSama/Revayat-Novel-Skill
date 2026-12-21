@@ -273,7 +273,7 @@ pub fn read_epub(path: &Path, assets_dir: &Path) -> Result<BookDocument, IngestE
             return Err(invalid("EPUB", "unsupported spine media type"));
         }
         seen.insert(entry.path.as_str());
-        paths.push((entry.path.as_str(), true));
+        paths.push((entry.path.as_str(), item.attribute("linear") != Some("no")));
     }
     if paths.is_empty() {
         return Err(invalid("EPUB", "empty spine"));
@@ -294,8 +294,8 @@ pub fn read_epub(path: &Path, assets_dir: &Path) -> Result<BookDocument, IngestE
     let identified = dom::selector("[id]")?;
     let links = dom::selector("a")?;
     let mut targets: BTreeMap<String, HashSet<String>> = BTreeMap::new();
-    for &(chapter_path, in_spine) in &paths {
-        if !in_spine {
+    for &(chapter_path, primary) in &paths {
+        if !primary {
             continue;
         }
         let html = Html::parse_document(&xml_bytes(&mut zip, chapter_path)?);
@@ -314,7 +314,8 @@ pub fn read_epub(path: &Path, assets_dir: &Path) -> Result<BookDocument, IngestE
         }
     }
     let empty = HashSet::new();
-    for (index, (chapter_path, in_spine)) in paths.into_iter().enumerate() {
+    let mut primary_index = 0;
+    for (index, (chapter_path, primary)) in paths.into_iter().enumerate() {
         let raw = xml_bytes(&mut zip, chapter_path)?;
         let html = Html::parse_document(&raw);
         let mut image = |src: &str, alt: &str, id| {
@@ -323,24 +324,33 @@ pub fn read_epub(path: &Path, assets_dir: &Path) -> Result<BookDocument, IngestE
             let asset = store_image(assets_dir, &mut assets, &bytes, true)?;
             Ok(Some(image_block(id, asset, alt)))
         };
-        let chapter_id = format!("ch{:04}", index + 1);
+        let chapter_id = if primary {
+            primary_index += 1;
+            format!("ch{primary_index:04}")
+        } else {
+            format!("aux{:04}", index + 1)
+        };
         let note_ids = targets.get(chapter_path).unwrap_or(&empty);
         for (i, note) in html.select(&identified).enumerate() {
             let Some(id) = note.attr("id") else {
                 continue;
             };
-            if !dom::is_note(note) && !note_ids.contains(id) {
+            let placement = dom::note_placement(note);
+            if placement.is_none() && !note_ids.contains(id) {
                 continue;
             }
             let blocks = dom::blocks(note, &format!("{chapter_id}-n{i}"), false, &mut image)?;
             if notes
-                .insert((chapter_path.to_owned(), id.to_owned()), (blocks, false))
+                .insert(
+                    (chapter_path.to_owned(), id.to_owned()),
+                    (blocks, placement.unwrap_or_default(), false),
+                )
                 .is_some()
             {
                 return Err(invalid("EPUB", "ambiguous note target"));
             }
         }
-        if in_spine {
+        if primary {
             let root = html
                 .select(&body)
                 .next()
@@ -350,12 +360,13 @@ pub fn read_epub(path: &Path, assets_dir: &Path) -> Result<BookDocument, IngestE
             if blocks.is_empty() {
                 continue;
             }
-            let title = titles
+            let authored_title = titles
                 .get(chapter_path)
-                .filter(|v| !v.is_empty())
+                .filter(|title| !title.trim().is_empty());
+            let title = authored_title
                 .cloned()
                 .or_else(|| dom::first_heading(&blocks))
-                .unwrap_or_else(|| format!("Chapter {}", index + 1));
+                .unwrap_or_else(|| format!("Chapter {primary_index}"));
             chapter_anchors.insert(
                 chapter_path,
                 (dom::first_bookmark(&blocks).map(str::to_owned), anchors),
@@ -363,12 +374,13 @@ pub fn read_epub(path: &Path, assets_dir: &Path) -> Result<BookDocument, IngestE
             book.chapters.push(Chapter {
                 id: chapter_id,
                 title,
-                index: (index + 1) as u32,
+                index: primary_index,
                 blocks,
                 provenance: Some(ChapterProvenance {
                     source_sha256: sha256_bytes(raw.as_bytes()),
                     source_locator: Some(chapter_path.into()),
                     pages: vec![],
+                    authored_navigation_title: authored_title.is_some(),
                 }),
             });
         }
@@ -400,7 +412,7 @@ pub fn read_epub(path: &Path, assets_dir: &Path) -> Result<BookDocument, IngestE
             }
             if url::Url::parse(link).is_err() {
                 let key = locator(chapter_path, link)?;
-                if let Some((body, referenced)) = notes.get_mut(&key) {
+                if let Some((body, placement, referenced)) = notes.get_mut(&key) {
                     *referenced = true;
                     let mut blocks = body.clone();
                     if blocks.is_empty() {
@@ -436,6 +448,7 @@ pub fn read_epub(path: &Path, assets_dir: &Path) -> Result<BookDocument, IngestE
                         blocks,
                         origin_chapter: Some(chapter.id.clone()),
                         anchor_block: Some(anchor.into()),
+                        placement: *placement,
                         ..Footnote::default()
                     });
                 } else if required {
@@ -447,14 +460,17 @@ pub fn read_epub(path: &Path, assets_dir: &Path) -> Result<BookDocument, IngestE
             Ok(())
         })?;
     }
-    notes.retain(|_, (_, referenced)| !*referenced);
+    notes.retain(|_, (_, _, referenced)| !*referenced);
     // Orphan notes still carry source text; keep them as an appendix instead of dropping them.
     if !notes.is_empty() {
         book.chapters.push(Chapter {
             id: "unreferenced-notes".into(),
             title: "Unreferenced notes".into(),
             index: (book.chapters.len() + 1) as u32,
-            blocks: notes.into_values().flat_map(|(blocks, _)| blocks).collect(),
+            blocks: notes
+                .into_values()
+                .flat_map(|(blocks, _, _)| blocks)
+                .collect(),
             provenance: None,
         });
     }

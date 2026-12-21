@@ -10,6 +10,7 @@ use std::{
 };
 
 const SCHEMA: &str = "revayat-novel/adjudication@1";
+pub(crate) const BENCHMARK_SCHEMA: &str = "revayat-novel/benchmark@1";
 const LIMIT: usize = 1024 * 1024;
 const PENDING_REASON: &str = "Qualified independent human evidence has not been supplied";
 
@@ -143,9 +144,9 @@ fn controls<'a>(case: &'a Value, key: &str, reason: &str) -> Result<&'a [Value],
         .ok_or_else(|| invalid(reason))
 }
 
-fn benchmark(path: Option<&Path>) -> Result<(Vec<Value>, String), Error> {
+pub(crate) fn benchmark(path: Option<&Path>) -> Result<(Vec<Value>, String), Error> {
     let (mut value, digest) = read_object(path)?;
-    if value["schema"] != "revayat-novel/benchmark@1" {
+    if value["schema"] != BENCHMARK_SCHEMA {
         return Err(invalid("Invalid benchmark cases"));
     }
     let Value::Array(cases) = value["cases"].take() else {

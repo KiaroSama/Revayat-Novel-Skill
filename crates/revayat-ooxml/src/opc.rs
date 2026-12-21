@@ -5,7 +5,7 @@ use std::{
     path::Path,
 };
 
-use revayat_core::NotePlacement;
+use revayat_core::{NotePlacement, TextRun, has_persian};
 use roxmltree::{Document, Node};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
@@ -14,6 +14,7 @@ use crate::OoxmlError;
 pub(crate) const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 pub(crate) const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 pub(crate) const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+const PIC: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
 pub(crate) const WP: &str =
     "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
 pub(crate) const CT: &str = "http://schemas.openxmlformats.org/package/2006/content-types";
@@ -347,6 +348,242 @@ pub fn text_of(node: Node<'_, '_>) -> String {
         .collect()
 }
 
+#[derive(Default)]
+pub(crate) struct RunStyles<'a, 'input> {
+    styles: BTreeMap<&'a str, Node<'a, 'input>>,
+    default_paragraph: Option<&'a str>,
+    default_character: Option<&'a str>,
+    defaults: Option<Node<'a, 'input>>,
+}
+
+impl<'a, 'input> RunStyles<'a, 'input> {
+    pub(crate) fn xml(
+        package: &mut Package,
+        rels: &BTreeMap<String, Relationship>,
+    ) -> Result<Option<String>, OoxmlError> {
+        related(rels, "styles")?
+            .map(|part| package.xml(part))
+            .transpose()
+    }
+
+    pub(crate) fn new(root: Option<Node<'a, 'input>>) -> Result<Self, OoxmlError> {
+        let mut result = Self::default();
+        let Some(root) = root else {
+            return Ok(result);
+        };
+        if !root.has_tag_name((W, "styles")) {
+            return Err(OoxmlError::Package("expected Word styles root".into()));
+        }
+        result.defaults = child(root, W, "docDefaults")
+            .and_then(|n| child(n, W, "rPrDefault"))
+            .and_then(|n| child(n, W, "rPr"));
+        for style in root.children().filter(|n| n.has_tag_name((W, "style"))) {
+            let default = match style.attribute((W, "type")) {
+                Some("paragraph") => &mut result.default_paragraph,
+                Some("character") => &mut result.default_character,
+                _ => continue,
+            };
+            let Some(id) = style.attribute((W, "styleId")) else {
+                continue;
+            };
+            if result.styles.insert(id, style).is_some() {
+                return Err(OoxmlError::Package(format!("duplicate Word style {id}")));
+            }
+            if matches!(style.attribute((W, "default")), Some("1" | "true" | "on"))
+                && default.replace(id).is_some()
+            {
+                return Err(OoxmlError::Package("duplicate Word default style".into()));
+            }
+        }
+        for (&id, &style) in &result.styles {
+            result.chain(Some(id), style.attribute((W, "type")).unwrap_or_default())?;
+        }
+        Ok(result)
+    }
+
+    fn chain(&self, id: Option<&str>, kind: &str) -> Result<Vec<Node<'a, 'input>>, OoxmlError> {
+        let mut chain = Vec::new();
+        let mut current = id.and_then(|name| self.styles.get(name)).copied();
+        while let Some(style) = current {
+            if style.attribute((W, "type")) != Some(kind) {
+                break;
+            }
+            if chain.contains(&style) {
+                return Err(OoxmlError::Package(format!(
+                    "cyclic Word style chain at {}",
+                    style.attribute((W, "styleId")).unwrap_or_default()
+                )));
+            }
+            if chain.len() == 64 {
+                return Err(OoxmlError::Limit("Word style chain depth".into()));
+            }
+            chain.push(style);
+            current = value(style, "basedOn")
+                .and_then(|name| self.styles.get(name))
+                .copied();
+        }
+        Ok(chain)
+    }
+
+    pub(crate) fn for_run(&self, run: Node<'_, '_>) -> Result<RunAppearance, OoxmlError> {
+        let mut result = RunAppearance::default();
+        if let Some(defaults) = self.defaults {
+            result.apply(defaults, false);
+        }
+        let paragraph_style = run
+            .ancestors()
+            .find(|n| n.has_tag_name((W, "p")))
+            .and_then(|n| child(n, W, "pPr"))
+            .and_then(|n| value(n, "pStyle"));
+        let direct = child(run, W, "rPr");
+        let character_style = direct.and_then(|n| value(n, "rStyle"));
+        for (kind, style, default) in [
+            ("paragraph", paragraph_style, self.default_paragraph),
+            ("character", character_style, self.default_character),
+        ] {
+            let selected = style
+                .filter(|name| {
+                    self.styles
+                        .get(name)
+                        .is_some_and(|n| n.attribute((W, "type")) == Some(kind))
+                })
+                .or(default);
+            for style in self.chain(selected, kind)?.into_iter().rev() {
+                if let Some(props) = child(style, W, "rPr") {
+                    result.apply(props, true);
+                }
+                result.verbatim |= style.attribute((W, "styleId")) == Some("RevayatVerbatim");
+            }
+        }
+        if let Some(direct) = direct {
+            result.apply(direct, false);
+            result.lang = value(direct, "lang").map(str::to_owned);
+        }
+        result.verbatim |= character_style == Some("RevayatVerbatim");
+        Ok(result)
+    }
+}
+
+fn value<'a>(parent: Node<'a, '_>, tag: &str) -> Option<&'a str> {
+    child(parent, W, tag)?.attribute((W, "val"))
+}
+
+#[derive(Default)]
+pub(crate) struct RunAppearance {
+    bold: Option<bool>,
+    bold_complex: Option<bool>,
+    italic: Option<bool>,
+    italic_complex: Option<bool>,
+    strike: Option<bool>,
+    double_strike: Option<bool>,
+    rtl: Option<bool>,
+    complex: Option<bool>,
+    underline: bool,
+    superscript: bool,
+    subscript: bool,
+    verbatim: bool,
+    lang: Option<String>,
+}
+
+impl RunAppearance {
+    fn apply(&mut self, props: Node<'_, '_>, in_style: bool) {
+        for (flag, tag, toggle) in [
+            (&mut self.bold, "b", true),
+            (&mut self.bold_complex, "bCs", true),
+            (&mut self.italic, "i", true),
+            (&mut self.italic_complex, "iCs", true),
+            (&mut self.strike, "strike", true),
+            (&mut self.double_strike, "dstrike", false),
+            (&mut self.rtl, "rtl", false),
+            (&mut self.complex, "cs", false),
+        ] {
+            if let Some(node) = child(props, W, tag) {
+                let on = crate::reader::on(node);
+                if in_style && toggle {
+                    if on {
+                        *flag = Some(!flag.unwrap_or(false));
+                    }
+                } else {
+                    *flag = Some(on);
+                }
+            }
+        }
+        if let Some(node) = child(props, W, "u") {
+            self.underline = node.attribute((W, "val")) != Some("none");
+        }
+        if let Some(align) = value(props, "vertAlign") {
+            self.superscript = align == "superscript";
+            self.subscript = align == "subscript";
+        }
+    }
+
+    fn forces_complex(&self) -> bool {
+        self.rtl == Some(true) || self.complex == Some(true)
+    }
+
+    pub(crate) fn template(&self, complex: bool) -> TextRun {
+        let complex = complex || self.forces_complex();
+        let bold = if complex {
+            self.bold_complex
+        } else {
+            self.bold
+        };
+        let italic = if complex {
+            self.italic_complex
+        } else {
+            self.italic
+        };
+        TextRun {
+            bold: bold.unwrap_or(false),
+            italic: italic.unwrap_or(false),
+            underline: self.underline,
+            strikethrough: self.strike == Some(true) || self.double_strike == Some(true),
+            superscript: self.superscript,
+            subscript: self.subscript,
+            verbatim: self.verbatim,
+            lang: self.lang.clone(),
+            ..TextRun::default()
+        }
+    }
+
+    pub(crate) fn text_runs(&self, text: &str) -> Vec<TextRun> {
+        let regular = self.template(false);
+        let complex = self.template(true);
+        if regular == complex {
+            return vec![TextRun {
+                text: text.into(),
+                ..regular
+            }];
+        }
+        let script = |ch: char| {
+            ch.is_alphabetic().then(|| {
+                has_persian(ch.encode_utf8(&mut [0; 4])) || ('\u{0590}'..='\u{05ff}').contains(&ch)
+            })
+        };
+        let format = |is_complex: bool| if is_complex { &complex } else { &regular };
+        let mut active = text.chars().find_map(script).unwrap_or(false);
+        let mut begin = 0;
+        let mut result = Vec::new();
+        for (offset, ch) in text.char_indices() {
+            if let Some(next) = script(ch)
+                && next != active
+            {
+                result.push(TextRun {
+                    text: text[begin..offset].into(),
+                    ..format(active).clone()
+                });
+                begin = offset;
+                active = next;
+            }
+        }
+        result.push(TextRun {
+            text: text[begin..].into(),
+            ..format(active).clone()
+        });
+        result
+    }
+}
+
 pub fn footnote_references<'a>(node: Node<'a, '_>) -> Vec<&'a str> {
     node.descendants()
         .filter(|n| n.has_tag_name((W, "footnoteReference")))
@@ -421,10 +658,45 @@ pub(crate) fn drawing_nodes<'a, 'input>(
         .map(|n| {
             let extent = child(n, WP, "extent")
                 .ok_or_else(|| OoxmlError::Package("missing drawing extent".into()))?;
-            let blip = n
-                .descendants()
-                .find(|b| b.has_tag_name((A, "blip")))
+            let mut blips = n.descendants().filter(|b| b.has_tag_name((A, "blip")));
+            let blip = blips
+                .next()
                 .ok_or_else(|| OoxmlError::Unsupported("non-image drawing".into()))?;
+            if blips.next().is_some()
+                || n.descendants()
+                    .filter(|picture| picture.has_tag_name((PIC, "pic")))
+                    .nth(1)
+                    .is_some()
+            {
+                return Err(OoxmlError::Unsupported(
+                    "drawing with multiple embedded pictures or image references".into(),
+                ));
+            }
+            for shape in n.descendants() {
+                if shape.has_tag_name((A, "srcRect"))
+                    && ["l", "t", "r", "b"].into_iter().any(|side| {
+                        shape.attribute(side).is_some_and(|value| {
+                            value.strip_suffix('%').unwrap_or(value).parse::<i32>() != Ok(0)
+                        })
+                    })
+                {
+                    return Err(OoxmlError::Unsupported("cropped image drawing".into()));
+                }
+                if shape.has_tag_name((A, "xfrm"))
+                    && (shape
+                        .attribute("rot")
+                        .is_some_and(|v| v.parse::<i32>() != Ok(0))
+                        || ["flipH", "flipV"].into_iter().any(|axis| {
+                            shape
+                                .attribute(axis)
+                                .is_some_and(|v| !matches!(v, "0" | "false"))
+                        }))
+                {
+                    return Err(OoxmlError::Unsupported(
+                        "image drawing rotation or flip transform".into(),
+                    ));
+                }
+            }
             let measure = |key| {
                 required(extent, None, key)?
                     .parse::<u64>()

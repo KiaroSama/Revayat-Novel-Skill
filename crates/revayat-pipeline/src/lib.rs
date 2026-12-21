@@ -12,6 +12,7 @@ pub mod pages;
 pub mod prompt;
 pub mod qa;
 pub mod render;
+pub mod speech;
 pub mod stages;
 mod storage;
 mod units;

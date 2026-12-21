@@ -1,23 +1,11 @@
 use std::{
     collections::{BTreeMap, HashSet},
-    io::Read,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs},
     path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicUsize, Ordering},
-        mpsc,
-    },
-    thread,
     time::{Duration, Instant},
 };
 
 use encoding_rs::{Encoding, UTF_8, WINDOWS_1252};
 use regex::bytes::Regex;
-use reqwest::{
-    blocking::Client,
-    header::{ACCEPT, CONTENT_TYPE, LOCATION},
-    redirect::Policy,
-};
 use revayat_core::{
     AssetRecord, BookDocument, Chapter, ChapterProvenance, Footnote, SourceFormat, sha256_bytes,
 };
@@ -29,7 +17,7 @@ use crate::{
     IngestError,
     assets::{
         MAX_IMAGE_BYTES, MAX_TEXT_BYTES, canonical_local, image_block, read_file, source_title,
-        store_image, uri_part,
+        store_image, uri_part, write_new,
     },
     dom,
     error::{invalid, io},
@@ -40,278 +28,6 @@ pub struct FetchedPage {
     pub url: String,
     pub html: String,
     pub content_type: Option<String>,
-}
-
-fn public_v4(addr: Ipv4Addr) -> bool {
-    let [a, b, c, _] = addr.octets();
-    !(matches!(a, 0 | 10 | 127 | 224..=255)
-        || a == 100 && (64..=127).contains(&b)
-        || a == 169 && b == 254
-        || a == 172 && (16..=31).contains(&b)
-        || a == 192 && (b == 168 || b == 0 && matches!(c, 0 | 2) || b == 88 && c == 99)
-        || a == 198 && (matches!(b, 18 | 19) || b == 51 && c == 100)
-        || a == 203 && b == 0 && c == 113)
-}
-
-fn public_v6(addr: Ipv6Addr) -> bool {
-    if let Some(mapped) = addr.to_ipv4_mapped() {
-        return public_v4(mapped);
-    }
-    let [a, b, ..] = addr.segments();
-    (0x2000..=0x3fff).contains(&a)
-        && a != 0x2002
-        && a != 0x3fff
-        && !(a == 0x2001 && (b <= 0x1ff || b == 0x0db8))
-}
-
-fn public(addr: IpAddr) -> bool {
-    match addr {
-        IpAddr::V4(v) => public_v4(v),
-        IpAddr::V6(v) => public_v6(v),
-    }
-}
-
-fn validate_url(url: &Url) -> Result<(), IngestError> {
-    if !matches!(url.scheme(), "http" | "https")
-        || !url.username().is_empty()
-        || url.password().is_some()
-    {
-        return Err(IngestError::UnsafeUrl(
-            "expected credential-free HTTP or HTTPS",
-        ));
-    }
-    if url.port().is_some() {
-        return Err(IngestError::UnsafeUrl("use the scheme's standard port"));
-    }
-    let valid = match url.host() {
-        Some(Host::Ipv4(ip)) => public_v4(ip),
-        Some(Host::Ipv6(ip)) => public_v6(ip),
-        Some(Host::Domain(d)) => {
-            let d = d.trim_end_matches('.');
-            d.contains('.')
-                && !["localhost", "local", "internal", "home.arpa"]
-                    .iter()
-                    .any(|suffix| {
-                        d == *suffix
-                            || d.strip_suffix(suffix)
-                                .is_some_and(|prefix| prefix.ends_with('.'))
-                    })
-        }
-        None => false,
-    };
-    if !valid {
-        return Err(IngestError::UnsafeUrl("destination is not public"));
-    }
-    Ok(())
-}
-
-fn parse_url(raw: &str) -> Result<Url, IngestError> {
-    if raw.trim() != raw || raw.chars().any(char::is_control) || raw.contains('\\') {
-        return Err(IngestError::UnsafeUrl("invalid characters"));
-    }
-    let mut url = Url::parse(raw).map_err(|_| IngestError::UnsafeUrl("invalid URL"))?;
-    validate_url(&url)?;
-    url.set_fragment(None);
-    Ok(url)
-}
-
-fn remaining(deadline: Instant) -> Result<Duration, IngestError> {
-    deadline
-        .checked_duration_since(Instant::now())
-        .filter(|d| !d.is_zero())
-        .ok_or(IngestError::Timeout("source retrieval"))
-}
-
-fn dns_addresses(
-    domain: &str,
-    port: u16,
-    deadline: Instant,
-) -> Result<Vec<SocketAddr>, IngestError> {
-    static WORKERS: AtomicUsize = AtomicUsize::new(0);
-    let timeout = remaining(deadline)?;
-    WORKERS
-        .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-            (n < 8).then_some(n + 1)
-        })
-        .map_err(|_| IngestError::Limit("concurrent DNS lookups"))?;
-    struct Active;
-    impl Drop for Active {
-        fn drop(&mut self) {
-            WORKERS.fetch_sub(1, Ordering::AcqRel);
-        }
-    }
-    let active = Active;
-    let (tx, rx) = mpsc::sync_channel(1);
-    // An absolute DNS name avoids resolver search suffixes for public input.
-    let name = format!("{}.", domain.trim_end_matches('.'));
-    thread::Builder::new()
-        .name("ingest-dns".into())
-        .spawn(move || {
-            let _active = active;
-            let addrs = (name.as_str(), port)
-                .to_socket_addrs()
-                .map(|r| r.collect::<Vec<_>>());
-            let _ = tx.send(addrs);
-        })
-        .map_err(IngestError::Response)?;
-    let addresses = rx
-        .recv_timeout(timeout)
-        .map_err(|e| match e {
-            mpsc::RecvTimeoutError::Timeout => IngestError::Timeout("DNS lookup"),
-            mpsc::RecvTimeoutError::Disconnected => invalid("DNS", "resolver stopped"),
-        })?
-        .map_err(IngestError::Response)?;
-    if addresses.is_empty() || addresses.iter().any(|addr| !public(addr.ip())) {
-        return Err(IngestError::UnsafeUrl(
-            "DNS did not resolve only to public addresses",
-        ));
-    }
-    Ok(addresses)
-}
-
-fn http_error(error: reqwest::Error) -> IngestError {
-    if error.is_timeout() {
-        IngestError::Timeout("source retrieval")
-    } else {
-        IngestError::Http(error.without_url())
-    }
-}
-
-fn fetch(
-    mut url: Url,
-    deadline: Instant,
-    limit: u64,
-    image: bool,
-) -> Result<(Url, Option<String>, Vec<u8>), IngestError> {
-    let mut visited = Vec::new();
-    for _ in 0..=5 {
-        validate_url(&url)?;
-        if visited.contains(&url) {
-            return Err(invalid("HTTP redirect", "redirect loop"));
-        }
-        visited.push(url.clone());
-        let mut builder = Client::builder()
-            .no_proxy()
-            .redirect(Policy::none())
-            .retry(reqwest::retry::never());
-        if let Some(Host::Domain(domain)) = url.host() {
-            let addresses = dns_addresses(
-                domain,
-                url.port_or_known_default()
-                    .ok_or(IngestError::UnsafeUrl("no standard port"))?,
-                deadline,
-            )?;
-            builder = builder.resolve_to_addrs(domain, &addresses);
-        }
-        let timeout = remaining(deadline)?;
-        let client = builder
-            .timeout(timeout)
-            .connect_timeout(timeout)
-            .build()
-            .map_err(http_error)?;
-        let response = client
-            .get(url.clone())
-            .timeout(remaining(deadline)?)
-            .header(
-                ACCEPT,
-                if image {
-                    "image/*"
-                } else {
-                    "text/html, application/xhtml+xml"
-                },
-            )
-            .send()
-            .map_err(http_error)?;
-        match interpret_response(&url, response, deadline, limit, image)? {
-            HttpResponse::Redirect(next) => url = next,
-            HttpResponse::Body(media, bytes) => return Ok((url, media, bytes)),
-        }
-    }
-    Err(IngestError::Limit("HTTP redirects"))
-}
-
-enum HttpResponse {
-    Redirect(Url),
-    Body(Option<String>, Vec<u8>),
-}
-
-fn interpret_response(
-    url: &Url,
-    mut response: reqwest::blocking::Response,
-    deadline: Instant,
-    limit: u64,
-    image: bool,
-) -> Result<HttpResponse, IngestError> {
-    let status = response.status();
-    if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
-        let location = response
-            .headers()
-            .get(LOCATION)
-            .and_then(|h| h.to_str().ok())
-            .ok_or_else(|| invalid("HTTP redirect", "missing or invalid Location header"))?;
-        if location.contains('\\') || location.chars().any(char::is_control) {
-            return Err(IngestError::UnsafeUrl("invalid redirect location"));
-        }
-        let mut next = url
-            .join(location)
-            .map_err(|_| IngestError::UnsafeUrl("invalid redirect location"))?;
-        if url.scheme() == "https" && next.scheme() != "https" {
-            return Err(IngestError::UnsafeUrl(
-                "HTTPS redirect downgrades transport",
-            ));
-        }
-        next.set_fragment(None);
-        return Ok(HttpResponse::Redirect(next));
-    }
-    if !status.is_success() {
-        return Err(IngestError::HttpStatus(status));
-    }
-    let media = response
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|h| h.to_str().ok())
-        .map(str::to_owned);
-    if let Some(kind) = media
-        .as_deref()
-        .and_then(|v| v.split(';').next())
-        .map(|v| v.trim().to_ascii_lowercase())
-        && if image {
-            !kind.starts_with("image/")
-        } else {
-            !matches!(kind.as_str(), "text/html" | "application/xhtml+xml")
-        }
-    {
-        return Err(invalid("HTTP response", "unexpected content type"));
-    }
-    if response.content_length().is_some_and(|n| n > limit) {
-        return Err(IngestError::Limit("HTTP response size"));
-    }
-    let mut bytes = Vec::new();
-    let mut buf = [0; 16 * 1024];
-    loop {
-        remaining(deadline)?;
-        let n = response.read(&mut buf).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::TimedOut
-                || error
-                    .get_ref()
-                    .and_then(|e| e.downcast_ref::<reqwest::Error>())
-                    .is_some_and(reqwest::Error::is_timeout)
-            {
-                IngestError::Timeout("source retrieval")
-            } else {
-                IngestError::Response(error)
-            }
-        })?;
-        remaining(deadline)?;
-        if n == 0 {
-            break;
-        }
-        if bytes.len() as u64 + n as u64 > limit {
-            return Err(IngestError::Limit("HTTP response size"));
-        }
-        bytes.extend_from_slice(&buf[..n]);
-    }
-    Ok(HttpResponse::Body(media, bytes))
 }
 
 fn decode(bytes: &[u8], meta: Option<&str>) -> Result<String, IngestError> {
@@ -360,7 +76,9 @@ pub fn fetch_url(url: &str, timeout_secs: u64) -> Result<FetchedPage, IngestErro
         return Err(IngestError::Timeout("source retrieval"));
     }
     let (url, content_type, bytes) = fetch(
-        url,
+        url.clone(),
+        &url,
+        &[],
         Instant::now() + Duration::from_secs(timeout_secs.min(300)),
         MAX_TEXT_BYTES,
         false,
@@ -378,8 +96,9 @@ fn chapter(
     id: String,
     index: u32,
     note_offset: usize,
+    saved_file: bool,
     mut image: impl FnMut(&str, &str, String) -> Result<Option<revayat_core::Block>, IngestError>,
-) -> Result<(Chapter, Vec<Footnote>), IngestError> {
+) -> Result<(Chapter, Vec<Footnote>, dom::Anchors), IngestError> {
     if html.len() as u64 > MAX_TEXT_BYTES {
         return Err(IngestError::Limit("HTML text size"));
     }
@@ -432,6 +151,14 @@ fn chapter(
     if blocks.is_empty() {
         return Err(invalid("HTML", "no chapter content"));
     }
+    let map_link = |link: &str, secondary: Option<&dom::Anchors>| {
+        if saved_file
+            && (link.starts_with("//") || Url::parse(link).is_ok_and(|url| url.scheme() == "file"))
+        {
+            return Err(invalid("HTML link", "unsupported saved chapter link"));
+        }
+        web_link(link, base, &anchors, secondary)
+    };
     let mut notes = Vec::new();
     dom::visit_runs(&mut blocks, &mut |anchor, run| {
         if run.footnote_ref.is_some() {
@@ -452,7 +179,7 @@ fn chapter(
                     return Err(invalid("HTML", "nested note reference"));
                 }
                 if let Some(link) = run.hyperlink.take() {
-                    run.hyperlink = web_link(&link, base, &anchors, Some(&note_anchors))?;
+                    run.hyperlink = map_link(&link, Some(&note_anchors))?;
                 }
                 Ok(())
             })?;
@@ -464,12 +191,13 @@ fn chapter(
                 blocks,
                 origin_chapter: Some(id.clone()),
                 anchor_block: Some(anchor.into()),
+                placement: dom::note_placement(*node).unwrap_or_default(),
                 ..Footnote::default()
             });
             return Ok(());
         }
         if let Some(link) = run.hyperlink.take() {
-            run.hyperlink = web_link(&link, base, &anchors, None)?;
+            run.hyperlink = map_link(&link, None)?;
         }
         Ok(())
     })?;
@@ -491,9 +219,11 @@ fn chapter(
                 source_sha256: sha256_bytes(html.as_bytes()),
                 source_locator: base.map(|u| u.as_str().into()),
                 pages: vec![],
+                authored_navigation_title: false,
             }),
         },
         notes,
+        anchors,
     ))
 }
 
@@ -553,6 +283,7 @@ pub fn parse_html_chapter(
         html,
         base.as_ref(),
         assets_dir,
+        &[],
         Instant::now() + Duration::from_secs(60),
         &mut BTreeMap::new(),
     )?;
@@ -566,12 +297,13 @@ fn remote_chapter(
     html: &str,
     base: Option<&Url>,
     assets_dir: Option<&Path>,
+    image_hosts: &[String],
     deadline: Instant,
     assets: &mut BTreeMap<String, AssetRecord>,
 ) -> Result<(Chapter, Vec<Footnote>), IngestError> {
     let mut downloaded = BTreeMap::new();
     let mut total = 0;
-    chapter(html, base, "ch0001".into(), 1, 0, |src, alt, id| {
+    let (chapter, notes, _) = chapter(html, base, "ch0001".into(), 1, 0, false, |src, alt, id| {
         let (Some(base), Some(dir)) = (base, assets_dir) else {
             return Ok(None);
         };
@@ -588,14 +320,22 @@ fn remote_chapter(
             if downloaded.len() >= 64 || total >= MAX_IMAGE_BYTES {
                 return Err(IngestError::Limit("HTML assets"));
             }
-            let (_, _, bytes) = fetch(url, deadline, MAX_IMAGE_BYTES - total, true)?;
+            let (_, _, bytes) = fetch(
+                url,
+                base,
+                image_hosts,
+                deadline,
+                MAX_IMAGE_BYTES - total,
+                true,
+            )?;
             total += bytes.len() as u64;
             let record = store_image(dir, assets, &bytes, true)?;
             downloaded.insert(key, record.clone());
             record
         };
         Ok(Some(image_block(id, asset, alt)))
-    })
+    })?;
+    Ok((chapter, notes))
 }
 
 pub fn import_url(
@@ -603,25 +343,99 @@ pub fn import_url(
     assets_dir: &Path,
     timeout_secs: u64,
 ) -> Result<BookDocument, IngestError> {
+    import_url_with_image_hosts(url, assets_dir, timeout_secs, &[])
+}
+
+pub fn import_url_with_image_hosts(
+    url: &str,
+    assets_dir: &Path,
+    timeout_secs: u64,
+    allowed_image_hosts: &[String],
+) -> Result<BookDocument, IngestError> {
+    import_url_into(url, assets_dir, timeout_secs, allowed_image_hosts, None)
+}
+
+pub fn import_url_snapshot(
+    url: &str,
+    work: &Path,
+    timeout_secs: u64,
+    allowed_image_hosts: &[String],
+) -> Result<BookDocument, IngestError> {
+    import_url_into(
+        url,
+        &work.join("assets"),
+        timeout_secs,
+        allowed_image_hosts,
+        Some(work),
+    )
+}
+
+fn import_url_into(
+    url: &str,
+    assets_dir: &Path,
+    timeout_secs: u64,
+    allowed_image_hosts: &[String],
+    snapshot: Option<&Path>,
+) -> Result<BookDocument, IngestError> {
     let url = parse_url(url)?;
     if timeout_secs == 0 {
         return Err(IngestError::Timeout("source retrieval"));
     }
+    let image_hosts = allowed_image_hosts
+        .iter()
+        .map(|name| {
+            if name.trim() != name || name.contains(['*', '%', '/', '\\', '@', '?', '#']) {
+                return Err(IngestError::UnsafeUrl("expected an exact image hostname"));
+            }
+            let host =
+                Host::parse(name).map_err(|_| IngestError::UnsafeUrl("invalid image hostname"))?;
+            Ok(host.to_string().trim_end_matches('.').to_owned())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let deadline = Instant::now() + Duration::from_secs(timeout_secs.min(300));
-    let (url, media, raw) = fetch(url, deadline, MAX_TEXT_BYTES, false)?;
+    let fetched = fetch(url.clone(), &url, &[], deadline, MAX_TEXT_BYTES, false)?;
+    import_fetched_chapter(fetched, assets_dir, &image_hosts, deadline, snapshot)
+}
+
+fn import_fetched_chapter(
+    (url, media, raw): (Url, Option<String>, Vec<u8>),
+    assets_dir: &Path,
+    image_hosts: &[String],
+    deadline: Instant,
+    snapshot: Option<&Path>,
+) -> Result<BookDocument, IngestError> {
     let html = decode(&raw, media.as_deref())?;
     let mut assets = BTreeMap::new();
-    let (mut chapter, notes) =
-        remote_chapter(&html, Some(&url), Some(assets_dir), deadline, &mut assets)?;
+    let (mut chapter, notes) = remote_chapter(
+        &html,
+        Some(&url),
+        Some(assets_dir),
+        image_hosts,
+        deadline,
+        &mut assets,
+    )?;
     let hash = sha256_bytes(&raw);
     if let Some(provenance) = &mut chapter.provenance {
         provenance.source_sha256.clone_from(&hash);
+        if snapshot.is_some() {
+            provenance.source_locator = Some("source.html".into());
+        }
     }
     let mut book = BookDocument::new(SourceFormat::Html, hash, &chapter.title, "und");
     book.chapters.push(chapter);
     book.footnotes = notes;
     book.assets = assets.into_values().collect();
     book.validate()?;
+    if let Some(work) = snapshot {
+        write_new(&work.join("source.html"), &raw)?;
+        write_new(
+            &work.join("source.html.json"),
+            &serde_json::to_vec(&serde_json::json!({
+                "sha256": book.source_sha256,
+                "content_type": media,
+            }))?,
+        )?;
+    }
     Ok(book)
 }
 
@@ -643,6 +457,8 @@ pub fn import_html_files(
     );
     let mut assets = BTreeMap::new();
     let mut digests = Vec::new();
+    let mut chapter_files = BTreeMap::new();
+    let mut link_targets = BTreeMap::new();
     for (index, path) in paths.iter().enumerate() {
         let raw = read_file(path, MAX_TEXT_BYTES)?;
         let digest = sha256_bytes(&raw);
@@ -651,12 +467,13 @@ pub fn import_html_files(
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
-        let (mut current, notes) = chapter(
+        let (mut current, notes, anchors) = chapter(
             &html,
             None,
             format!("ch{:04}", index + 1),
             (index + 1) as u32,
             book.footnotes.len(),
+            true,
             |src, alt, id| {
                 if Url::parse(src).is_ok() && !src.to_ascii_lowercase().starts_with("file:") {
                     return Ok(None);
@@ -682,6 +499,21 @@ pub fn import_html_files(
                 )))
             },
         )?;
+        let directory = root
+            .canonicalize()
+            .map_err(|error| io("resolve", root, error))?;
+        let file = directory.join(
+            path.file_name()
+                .ok_or_else(|| invalid("HTML link", "chapter has no filename"))?,
+        );
+        let first = dom::first_bookmark(&current.blocks).map(str::to_owned);
+        if link_targets
+            .insert(file.clone(), (first, anchors))
+            .is_some()
+        {
+            return Err(invalid("HTML link", "ambiguous saved chapter path"));
+        }
+        chapter_files.insert(current.id.clone(), file);
         if let Some(provenance) = &mut current.provenance {
             provenance.source_sha256 = digest.clone();
             provenance.source_locator = path
@@ -693,6 +525,21 @@ pub fn import_html_files(
         book.chapters.push(current);
         book.footnotes.extend(notes);
     }
+    for chapter in &mut book.chapters {
+        bind_saved_links(
+            &mut chapter.blocks,
+            &chapter_files[&chapter.id],
+            &link_targets,
+        )?;
+    }
+    for note in &mut book.footnotes {
+        let chapter = note
+            .origin_chapter
+            .as_ref()
+            .and_then(|id| chapter_files.get(id))
+            .ok_or_else(|| invalid("HTML link", "note has no source chapter"))?;
+        bind_saved_links(&mut note.blocks, chapter, &link_targets)?;
+    }
     book.source_sha256 = if let [only] = digests.as_slice() {
         only.clone()
     } else {
@@ -702,6 +549,68 @@ pub fn import_html_files(
     book.validate()?;
     Ok(book)
 }
+
+fn bind_saved_links(
+    blocks: &mut [revayat_core::Block],
+    chapter: &Path,
+    targets: &BTreeMap<PathBuf, (Option<String>, dom::Anchors)>,
+) -> Result<(), IngestError> {
+    dom::visit_runs(blocks, &mut |_, run| {
+        let Some(link) = run.hyperlink.as_deref() else {
+            return Ok(());
+        };
+        if link.starts_with('#') || Url::parse(link).is_ok() {
+            return Ok(());
+        }
+        let (path, fragment) = link
+            .split_once('#')
+            .map_or((link, None), |(path, fragment)| (path, Some(fragment)));
+        if path.starts_with('/') || path.is_empty() || path.contains('?') {
+            return Err(invalid("HTML link", "unsupported saved chapter link"));
+        }
+        let mut target = chapter
+            .parent()
+            .ok_or_else(|| invalid("HTML link", "chapter has no source directory"))?
+            .to_path_buf();
+        for part in path.split('/') {
+            match uri_part(part)?.as_str() {
+                ".." if target.pop() => {}
+                "" | ".." => return Err(invalid("HTML link", "invalid saved chapter path")),
+                "." => {}
+                name => target.push(name),
+            }
+        }
+        let (first, anchors) = targets.get(&target).ok_or_else(|| {
+            invalid(
+                "HTML link",
+                "destination is outside the selected chapter set",
+            )
+        })?;
+        run.hyperlink = Some(match fragment.filter(|fragment| !fragment.is_empty()) {
+            Some(fragment) => anchors.link(&uri_part(fragment)?)?,
+            None => format!(
+                "#{}",
+                first
+                    .as_deref()
+                    .ok_or_else(|| invalid("HTML link", "chapter has no bookmark"))?
+            ),
+        });
+        Ok(())
+    })
+}
+
+mod response;
+use response::{fetch, parse_url};
+
+#[cfg(test)]
+use {
+    reqwest::{blocking::Client, redirect::Policy},
+    response::{
+        HttpResponse, dns_addresses, http_error, interpret_response, public, remaining,
+        validate_destination,
+    },
+    std::{net::IpAddr, thread},
+};
 
 #[cfg(test)]
 #[path = "../tests/internal/web_contracts.rs"]

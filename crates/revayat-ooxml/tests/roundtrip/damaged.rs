@@ -2,6 +2,111 @@ use super::*;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
+fn word_containers_case() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let assets = temp.path().join("assets");
+    let (mut book, _) = fixture(&assets)?;
+    let Block::Image { caption, .. } = &mut book.chapters[0].blocks[3] else {
+        return Err("missing fixture image".into());
+    };
+    caption.push(run("caption text"));
+    let good = temp.path().join("good.docx");
+    let bad = temp.path().join("bad.docx");
+    let target = temp.path().join("output");
+    build_docx(
+        &book,
+        &good,
+        &BuildOptions {
+            assets_dir: assets,
+            ..Default::default()
+        },
+    )?;
+    let xml = Package::open(&good)?.xml("word/document.xml")?;
+    let doc = roxmltree::Document::parse(&xml)?;
+    for (tag, sibling) in [
+        ("r", ""),
+        ("tr", "<w:tr><w:tc><w:p/></w:tc></w:tr>"),
+        ("tc", "<w:tc><w:p/></w:tc>"),
+    ] {
+        let element = doc
+            .descendants()
+            .find(|node| {
+                node.has_tag_name(tag)
+                    && (tag != "r"
+                        || node
+                            .descendants()
+                            .any(|text| text.text() == Some("caption text")))
+            })
+            .ok_or("missing fixture element")?;
+        let range = element.range();
+        let wrapped = format!(
+            "<w:sdt><w:sdtContent>{}</w:sdtContent></w:sdt>{sibling}",
+            &xml[range.clone()]
+        );
+        rewrite_part(&good, &bad, "word/document.xml", |xml| {
+            let mut xml = xml;
+            xml.replace_range(range, &wrapped);
+            xml
+        })?;
+        let result = read_docx(&bad, &target);
+        assert!(
+            matches!(result, Err(revayat_ooxml::OoxmlError::Unsupported(_))),
+            "expected unsupported {tag} wrapper"
+        );
+        assert!(!target.exists(), "{tag} wrapper published assets");
+    }
+    Ok(())
+}
+
+#[test]
+fn word_containers_control() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let assets = temp.path().join("assets");
+    let (mut book, _) = fixture(&assets)?;
+    let [.., Block::Table { rows, .. }, Block::Image { caption, .. }] =
+        book.chapters[0].blocks.as_mut_slice()
+    else {
+        return Err("missing fixture table and image".into());
+    };
+    caption.push(run("caption text"));
+    rows[0].grid_before = 1;
+    rows[0].grid_after = 1;
+    rows[0].cells[0].blocks.push(Block::Table {
+        id: "nested".into(),
+        rows: vec![TableRow {
+            cells: vec![TableCell {
+                blocks: vec![paragraph("nested-cell", vec![run("nested text")])],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+    });
+    let good = temp.path().join("good.docx");
+    build_docx(
+        &book,
+        &good,
+        &BuildOptions {
+            assets_dir: assets,
+            ..Default::default()
+        },
+    )?;
+    let copy = read_docx(&good, &temp.path().join("output"))?;
+    let [.., Block::Table { rows, .. }, Block::Image { caption, .. }] =
+        copy.chapters[0].blocks.as_slice()
+    else {
+        return Err("missing recovered table and image".into());
+    };
+    assert_eq!((rows[0].grid_before, rows[0].grid_after), (1, 1));
+    assert!(rows[0].header);
+    assert!(rows[0].cells[0].blocks.iter().any(|block| {
+        matches!(block, Block::Table { rows, .. }
+            if rows[0].cells[0].blocks[0].runs()[0].text == "nested text")
+    }));
+    assert_eq!(caption[0].text, "caption text");
+    Ok(())
+}
+
+#[test]
 fn invalid_package_edges_cannot_publish_partial_assets() -> TestResult {
     let temp = tempfile::tempdir()?;
     let root = temp.path();

@@ -6,26 +6,26 @@
 
 <div align="center">
 
-[![CI](https://img.shields.io/github/actions/workflow/status/KiaroSama/Revayat-Novel-Skill/ci.yml?style=flat-square&color=16a34a&label=CI)](.github/workflows/ci.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/KiaroSama/Revayat-Novel-Skill/ci.yml?style=flat-square&label=CI)](https://github.com/KiaroSama/Revayat-Novel-Skill/actions/workflows/ci.yml)
 [![Workspace function coverage](https://kiarosama.github.io/Revayat-Novel-Skill/coverage.svg)](https://github.com/KiaroSama/Revayat-Novel-Skill/actions/workflows/ci.yml)
-[![Gitleaks](https://img.shields.io/github/actions/workflow/status/KiaroSama/Revayat-Novel-Skill/gitleaks.yml?style=flat-square&color=2563eb&label=Gitleaks)](.github/workflows/gitleaks.yml)
+[![Gitleaks](https://img.shields.io/github/actions/workflow/status/KiaroSama/Revayat-Novel-Skill/gitleaks.yml?style=flat-square&label=Gitleaks)](https://github.com/KiaroSama/Revayat-Novel-Skill/actions/workflows/gitleaks.yml)
 [![License](https://img.shields.io/github/license/KiaroSama/Revayat-Novel-Skill?style=flat-square&color=4f46e5)](LICENSE)
-[![Latest Git tag](https://img.shields.io/github/v/tag/KiaroSama/Revayat-Novel-Skill?style=flat-square&color=7c3aed&label=Version)](#releases-and-tags)
-[![Rust 1.100.1](https://img.shields.io/badge/Rust-1.100.1-8b5cf6)](#installation)
-[![64-bit Windows and Linux](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%2864--bit%29-0891b2)](#installation)
-[![Plugin formats](https://img.shields.io/badge/Plugins-multi--host-0284c7)](#plugin-formats)
-[![Bundled Vazirmatn v33.003](https://img.shields.io/badge/Font-Vazirmatn%20v33.003-059669)](#vazirmatn-font)
-[![Six-stage multi-agent workflow](https://img.shields.io/badge/Workflow-6--stage%20multi--agent-d97706)](#six-stage-workflow)
+[![Latest Git tag](https://img.shields.io/github/v/tag/KiaroSama/Revayat-Novel-Skill?style=flat-square&color=7c3aed&label=Version)](https://github.com/KiaroSama/Revayat-Novel-Skill/tags)
+[![Rust 1.100.1](https://img.shields.io/badge/Rust-1.100.1-8b5cf6?style=flat-square)](#installation)
+[![64-bit Windows and Linux](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%2864--bit%29-0891b2?style=flat-square)](#installation)
+[![Plugin formats](https://img.shields.io/badge/Plugins-multi--host-0284c7?style=flat-square)](#plugin-formats)
+[![Bundled Vazirmatn v33.003](https://img.shields.io/badge/Font-Vazirmatn%20v33.003-059669?style=flat-square)](#vazirmatn-font)
+[![Six-stage multi-agent workflow](https://img.shields.io/badge/Workflow-6--stage%20multi--agent-d97706?style=flat-square)](#six-stage-workflow)
 [![Repository size](https://img.shields.io/github/repo-size/KiaroSama/Revayat-Novel-Skill?style=flat-square&color=ca8a04)](#repository-layout)
-[![Pure Rust](https://img.shields.io/badge/Built%20with-Pure%20Rust-ea580c)](#architecture)
-[![Five bundled skills](https://img.shields.io/badge/Skills-5%20bundled-65a30d)](skills/README.md)
+[![Pure Rust](https://img.shields.io/badge/Built%20with-Pure%20Rust-ea580c?style=flat-square)](#architecture)
+[![Five bundled skills](https://img.shields.io/badge/Skills-5%20bundled-65a30d?style=flat-square)](skills/README.md)
 [![Support donations](https://img.shields.io/badge/Support-donations-d04a9a)](#donate)
 
 </div>
 
 ‏⁧**کتاب را کامل به فارسی ترجمه کنید و فایل وردی بگیرید که ناشر بتواند روی آن کار کند.**⁩
 
-‏⁧روایت برای ترجمهٔ کتاب و رمان دنباله‌دار طراحی شده است. ورودی آن می‌تواند فایل `PDF`، `EPUB`، `DOCX`، متن ساده یا نشانی وب باشد. روایت صفحه‌های اسکن‌شده را هم می‌پذیرد، اندازهٔ تصویر را در صورت مشخص‌بودن حفظ می‌کند و واژه‌نامه‌ای مشترک در اختیار مترجم می‌گذارد تا نام‌ها از فصلی به فصل دیگر عوض نشوند. برای رمان اینترنتی می‌توانید از نشانی سایت یا فصل‌های ذخیره‌شده به‌ترتیب استفاده کنید. [راهنمای ورود رمان اینترنتی](skills/revayat-novel/references/web-novels.md) توضیح می‌دهد چطور نسخهٔ مبدأ را نگه دارید و کار نیمه‌تمام را از سر بگیرید.⁩
+‏⁧روایت برای ترجمهٔ کتاب و رمان دنباله‌دار طراحی شده است. ورودی آن می‌تواند فایل `PDF`، `EPUB`، `DOCX`، متن ساده یا نشانی وب باشد. روایت صفحه‌های اسکن‌شده را هم می‌پذیرد، اندازهٔ تصویر را در صورت مشخص‌بودن حفظ می‌کند و واژه‌نامه‌ای مشترک در اختیار مترجم می‌گذارد تا نام‌ها از فصلی به فصل دیگر عوض نشوند. برای رمان اینترنتی می‌توانید نشانی یک فصل، پوشهٔ فصل‌های ذخیره‌شده به صورت `HTML` یا فایل آمادهٔ `EPUB` را بدهید. [راهنمای ورود رمان اینترنتی](skills/revayat-novel/references/web-novels.md) توضیح می‌دهد چطور نسخهٔ مبدأ را نگه دارید و کار نیمه‌تمام را از سر بگیرید.⁩
 
 <div align="left"><a href="README.md">English</a></div>
 
@@ -56,11 +56,15 @@ Copy-Item target/release/revayat-novel.exe bin
 
 ‏⁧پوشهٔ پروژه باید از قبل وجود داشته باشد. نصب‌کننده از `claude`، `kiro`، `codex`، `cursor`، `cline`، `hermes`، `opencode` و `antigravity` پشتیبانی می‌کند. گزینهٔ `--agent all` فقط در پوشه‌های موجود عامل‌ها نصب می‌کند. برای نصب در حساب کاربری از `--scope user` استفاده کنید و برای بررسی نصب، همان دستور را با `--status` اجرا کنید. نصب‌کننده اسکیل کتاب، قلم‌ها و فایل اجرایی را کپی می‌کند و هنگام جایگزینی با `--force` نسخهٔ پیشین را نگه می‌دارد. اگر عامل فایل اجرایی را پیدا نکرد، پوشهٔ مناسب `bin/` را به `PATH` اضافه کنید.⁩
 
-‏⁧دستور `doctor --json` معماری ساخت، وضعیت قلم‌ها و پرونده‌های افزونه و ابزارهای اختیاری را گزارش می‌کند. برای بازشناسی متن اسکن، `Tesseract` را با بسته‌های زبان انگلیسی (`eng`) و فارسی (`fas`) نصب کنید. برای بازبینی ظاهر سند به `LibreOffice` (`soffice`) یا مایکروسافت ورد در ویندوز نیاز دارید. نبود این ابزارها بررسی همان مرحله را محدود می‌کند؛ خود برنامه همچنان اجرا می‌شود.⁩
+‏⁧دستور `doctor --json` معماری ساخت، وضعیت قلم‌ها و فایل‌های افزونه و ابزارهای اختیاری را گزارش می‌کند. برای بازشناسی متن اسکن، `Tesseract` را با بسته‌های زبان انگلیسی (`eng`) و فارسی (`fas`) نصب کنید.⁩
+
+‏⁧برای بازبینی ظاهر سند، برنامه ابتدا `LibreOffice` و سپس در ویندوز مایکروسافت ورد را بررسی می‌کند. برای `LibreOffice` از مسیر نصب استاندارد توزیع لینوکس، پوشه‌های `C:\Program Files` یا `C:\Program Files (x86)` در ویندوز و `/Applications` در مک استفاده کنید. برنامه نسخه‌های قابل‌حمل یا نصب‌شده در مسیرهای دیگر را برای رندر اجرا نمی‌کند. بدون این ابزارها هم می‌توانید از بخش‌های دیگر برنامه استفاده کنید.⁩
 
 ## انتخاب پردازنده
 
 حالت پیش‌فرض `--device cpu` است. با `--device gpu` برنامه برای تشخیص رنگ، پاک‌سازی اسکن و ترکیب تصویر با زمینهٔ سفید در بازبینی صفحه، از کارت گرافیک کمک می‌گیرد. اگر دستگاه سازگار پیدا نشود یا پردازش شکست بخورد، برنامه دلیل را گزارش می‌کند و به پردازندهٔ مرکزی برمی‌گردد. این گزینه تنظیمات ورد، ابزار تشخیص متن یا مدل ترجمه را تغییر نمی‌دهد.
+
+در نسخهٔ ۳٫۶٫۰ [هشدار Snyk برای naga](https://security.snyk.io/vuln/SNYK-RUST-NAGA-7251687) همچنان باز است. هنوز نسخهٔ اصلاح‌شده‌ای اعلام نشده است. برنامه فقط شیدر `scan.wgsl` را که همراه آن ساخته شده اجرا می‌کند. صفحه‌های کتاب فقط داده‌های تصویری را در اختیار شیدر می‌گذارند. یک آزمون، هم محتوای شیدر و هم محل فراخوانی آن را بررسی می‌کند. با تنظیم پیش‌فرض، برنامه از این مسیر استفاده نمی‌کند.
 
 برای بازبینی هر صفحهٔ پی‌دی‌اف، پس از ساخت پیش‌نمایش دستور `pages render WORK PAGE` را اجرا کنید. پوشهٔ کار شامل نسخه‌ای از کتاب و تصاویر صفحه‌هاست. آن را خصوصی نگه دارید. [راهنمای بازبینی](docs/editorial.md) قالب گزارش‌ها را توضیح می‌دهد.
 
@@ -108,20 +112,36 @@ Copy-Item target/release/revayat-novel.exe bin
 
 ‏⁧هنگامی که خط فارسی با واژه‌ای انگلیسی آغاز می‌شود، `RLI` (`U+2067`) و `PDI` (`U+2069`) جهت آن خط را از متن اطراف جدا می‌کنند. در متن ساده یا با جهت خودکار، پیش از `RLI` نشانهٔ `RLM` (`U+200F`) را بگذارید. ورد جهت پاراگراف، تراز در ابتدای سطر و قلم خط فارسی را جداگانه تنظیم می‌کند.⁩
 
+### بازبینی گفت‌وگو و گفتار درونی
+
+‏⁧با دستور `revayat-novel speech-review view work` می‌توانید نقل‌قولی را که در چند بند ادامه دارد یک‌جا ببینید و عبارت‌های ایتالیک را بررسی کنید. بازبین مشخص می‌کند هر بخش گفت‌وگو، فکر شخصیت، روایت یا عنوان است. اگر تشخیصش دشوار باشد، می‌تواند آن را نامشخص بگذارد. [راهنمای ثبت و بررسی نظر بازبین](docs/decisions/speech-review.md#decision) توضیح می‌دهد چطور این نظرها را جدا از متن کتاب نگه دارید. پس از ویرایش کتاب، فهرست را دوباره بسازید. تشخیص گفت‌وگوهای بدون نشانه همچنان به خواندن متن نیاز دارد.⁩
+
+### آماده‌سازی نسخهٔ مطالعه
+
+‏⁧شناسهٔ کتاب را از فیلد `revision` در خروجی `revayat-novel qa check work --json` بردارید. پیش‌نویس هم شناسه دارد و تا بازبینی کامل نشده، آمادهٔ تحویل نیست.⁩
+
+- برای اعمال [هفت نقش قلم](docs/decisions/font-profile.md#decision) از `build --font-profile` و فایل `work/font-profile.json` استفاده کنید. در صفحه‌های خروجی، جایگزینی قلم، اتصال حروف و بریدگی متن را بررسی کنید.
+- برای [بازبینی نوشته‌های روی تصویر](docs/decisions/illustration-profile.md#decision) از `build --illustration-profile` استفاده کنید. برای هر بار استفاده از تصویر ویرایش‌شده، یک فایل PNG بدون افت کیفیت و یک ماسک لازم است. تصویر اصلی در سند می‌ماند. تغییر حتی یک پیکسل بیرون ماسک باعث رد ویرایش می‌شود.
+- برای تحویل نسخهٔ PDF، با دستورهای `edition-pdf prepare`، `record` و `check` تصویر صفحه‌ها و مقصد پیوندها را در کنار سند ورد تأییدشده بررسی کنید. اگر فقط سند ورد را تحویل می‌دهید، تأیید جداگانهٔ PDF لازم نیست.
+
 ## ‏⁧نمونه‌دستورها⁩
 
 ‏⁧نمونه‌ها با فرض قرارگرفتن `revayat-novel` در `PATH` نوشته شده‌اند. بین استخراج و ساخت سند باید ترجمه و بازبینی را انجام دهید. گزینه‌های هر دستور را با `--help` ببینید.⁩
 
 ```text
 revayat-novel extract "book.epub" --out "work/book"
-revayat-novel web-import "https://example.org/novel/" --out "work/web-book"
+revayat-novel web-import "https://example.org/novel/chapter-01" --out "work/web-book"
 revayat-novel build "work/book" --out "output/edition.docx"
 revayat-novel doc-qa check --help
 revayat-novel persian-lint --check --style "excerpt.txt"
 revayat-novel eval-score --answers "evaluation-answers.json"
 ```
 
+‏⁧برای ورود متن ساده، فایل تکی `.txt` یا `.md` را با کدگذاری `UTF-8` بدهید. نشانه‌های مارک‌داون در این مسیر عیناً خوانده می‌شوند. فصل‌های داخل پوشه باید پسوند `.html` یا `.htm` داشته باشند. نام‌هایی مانند `01.html` و `02.html` ترتیب خواندن فصل‌ها را مشخص می‌کنند.⁩
+
 ## ‏⁧گزارش‌ها و محدودیت‌ها⁩
+
+‏⁧فایل‌های کار را در فضای خصوصی یا پوشه‌ای جداگانه خارج از مخزن نگه دارید. اگر روایت هنگام ورود کتاب پوشهٔ کاری تازه‌ای داخل مخزن بسازد، فایل چشم‌پوشی گیت را هم در همان پوشه می‌گذارد. پیش از افزودن فایل‌ها به گیت، پوشه‌های کاری قبلی و مسیرهای جداگانهٔ گزارش و رندر را بررسی کنید. فایل‌های مبدأ و بازبینی را بیرون از تاریخچهٔ مخزن نگه دارید.⁩
 
 ‏⁧هماهنگ‌کننده کنار فایل ورد گزارش `translation_YYYY-MM-DD_HH-mm-ss_UTC.log` را با کدگذاری `UTF-8` می‌نویسد. وضعیت ورودی، اصلاحات، دلیل توقف، نتیجهٔ بررسی‌ها و شناسهٔ نسخهٔ تحویلی را در آن ثبت کنید. برای ثبت گزارش هر دستور، گزینهٔ `--log-dir <work>` را بدهید تا برنامه گزارش را در `<work>/logs/` بنویسد. گزارش و پوشهٔ کاری را برای ادامهٔ کار نگه دارید و پیش از اشتراک‌گذاری، اطلاعات خصوصی را از گزارش حذف کنید. [راهنمای نگهداری و گزارش کار](skills/revayat-novel/references/preservation-and-logging.md) جزئیات را توضیح می‌دهد.⁩
 
@@ -149,9 +169,13 @@ revayat-novel eval-score --answers "evaluation-answers.json"
 
 ## ‏⁧انتشارها و تگ‌ها⁩
 
-‏⁧وقتی تگ توضیح‌داری مثل `3.5.2` را در گیت منتشر کنیم، نشان `Version` خودکار از [تگ‌های گیت](https://github.com/KiaroSama/Revayat-Novel-Skill/tags) به‌روز می‌شود. بسته‌ها را از [صفحهٔ انتشارهای گیت‌هاب](https://github.com/KiaroSama/Revayat-Novel-Skill/releases) بگیرید.⁩
+‏⁧پس از پوش، روی همان شاخه دو گردش کار [آزمون‌های اصلی](https://github.com/KiaroSama/Revayat-Novel-Skill/actions/workflows/ci.yml) و [بررسی محیط ایزوله](https://github.com/KiaroSama/Revayat-Novel-Skill/actions/workflows/sandbox-validation.yml) را اجرا کنید. پیش از انتشار از شاخهٔ `main`، مطمئن شوید هر دو آزمون و اسکن خودکار `Gitleaks` برای همان کامیت موفق بوده‌اند.⁩
 
-‏⁧گردش کار انتشار، فایل‌های اجرایی را در محیط محافظت‌شدهٔ `revayat-novel-signing` در `GitHub Actions` امضا می‌کند. [راهنمای بررسی امضا](docs/signing/README.md) توضیح می‌دهد چطور امضای `Authenticode` در ویندوز، امضای `Ed25519` در لینوکس، هش‌های `SHA256SUMS.txt` و گواهی گیت‌هاب دربارهٔ منشأ ساخت را بررسی کنید.⁩
+‏⁧نشان `Version` بر اساس [تگ‌های گیت](https://github.com/KiaroSama/Revayat-Novel-Skill/tags) به‌روز می‌شود. بسته‌ها را از [صفحهٔ انتشارهای گیت‌هاب](https://github.com/KiaroSama/Revayat-Novel-Skill/releases) بگیرید.⁩
+
+‏⁧گردش کار انتشار، فایل‌های اجرایی را در محیط محافظت‌شدهٔ `revayat-novel-signing` در `GitHub Actions` امضا می‌کند. هنگام انتشار، اگر تگ نسخه هنوز وجود نداشته باشد، گردش کار آن را روی کامیتی می‌سازد که فایل‌های اجرایی از آن ساخته شده‌اند. تگ موجود باید به همان کامیت با همان `SHA` اشاره کند.⁩
+
+‏⁧[راهنمای بررسی امضا](docs/signing/README.md) توضیح می‌دهد چطور امضای `Authenticode` در ویندوز، امضای `Ed25519` در لینوکس، هش‌های `SHA256SUMS.txt` و گواهی گیت‌هاب دربارهٔ منشأ ساخت را بررسی کنید.⁩
 
 ‏⁧نتایج روی ویندوز `x64` ثبت شده‌اند. زمان و مصرف رم، میانهٔ پنج بار اجرای هر دستور است.⁩
 

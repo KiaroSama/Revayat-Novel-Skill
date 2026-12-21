@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-pollster = "0.4"
+pollster = "1.0.3"
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "vulkan", "dx12", "wgsl"] }
 encoding_rs.workspace = true
 hayro.workspace = true
@@ -21,7 +21,6 @@ roxmltree.workspace = true
 scraper.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 url.workspace = true

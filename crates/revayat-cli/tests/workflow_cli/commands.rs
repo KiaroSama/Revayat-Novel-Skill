@@ -1,5 +1,18 @@
 use super::*;
 
+#[path = "delivery.rs"]
+mod delivery;
+#[path = "environment.rs"]
+mod environment;
+#[path = "intake.rs"]
+mod intake;
+#[path = "publication.rs"]
+mod publication;
+#[path = "qa_chain.rs"]
+mod qa_chain;
+#[path = "render.rs"]
+mod render;
+
 fn sandbox() -> TestResult<Workspace> {
     Ok(Workspace(tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?))
 }
@@ -52,12 +65,16 @@ fn installer_discovers_a_real_payload_but_limits_project_writes() -> TestResult 
     Ok(())
 }
 
+fn adjudication_benchmark() -> Value {
+    let case = json!({"id":"unit-1","axis":"meaning","source":"He left.","rationale":"Past tense",
+        "accepts":["او رفت."],"fails":[{"text":"می‌رود","why":"present"}]});
+    json!({"schema":"revayat-novel/benchmark@1","cases":[case]})
+}
+
 #[test]
 fn human_adjudication_keeps_identity_controls_and_disputes() -> TestResult {
     let w = sandbox()?;
-    let case = json!({"id":"unit-1","axis":"meaning","source":"He left.","rationale":"Past tense",
-        "accepts":["او رفت."],"fails":[{"text":"می‌رود","why":"present"}]});
-    let benchmark = json!({"schema":"revayat-novel/benchmark@1","cases":[case]});
+    let benchmark = adjudication_benchmark();
     let prepare = [
         "eval-adjudicate",
         "prepare",
@@ -125,6 +142,370 @@ fn human_adjudication_keeps_identity_controls_and_disputes() -> TestResult {
     fs::write(w.path("answers.json"), "{}")?;
     assert!(success(&w, &["eval-score", "--answers", "answers.json"])?.contains("28 unknown"));
     w.refuses(&["eval-score", "--answers", "absent"], "read answers")?;
+    Ok(())
+}
+
+#[test]
+fn review_output_case() -> TestResult {
+    let w = sandbox()?;
+    w.write("cases.json", &adjudication_benchmark())?;
+    w.write(
+        "completed.json",
+        &json!({"status": "complete", "verdict": "accept"}),
+    )?;
+    let mut outcomes = Vec::new();
+    for output in ["completed.json", "cases.json"] {
+        let path = w.path(output);
+        let previous = fs::read(&path)?;
+        let result = w.run(&[
+            "eval-adjudicate",
+            "prepare",
+            "--cases",
+            "cases.json",
+            "--out",
+            output,
+        ])?;
+        outcomes.push((
+            output,
+            result.status.success(),
+            fs::read(&path)? == previous,
+        ));
+    }
+    for (output, succeeded, unchanged) in outcomes {
+        assert!(
+            !succeeded && unchanged,
+            "prepare must refuse to replace {output}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn review_output_control() -> TestResult {
+    let w = sandbox()?;
+    w.write("cases.json", &adjudication_benchmark())?;
+    let benchmark = fs::read(w.path("cases.json"))?;
+    for output in ["first.json", "new/review.json"] {
+        success(
+            &w,
+            &[
+                "eval-adjudicate",
+                "prepare",
+                "--cases",
+                "cases.json",
+                "--out",
+                output,
+            ],
+        )?;
+        let sheet: Value = serde_json::from_slice(&fs::read(w.path(output))?)?;
+        assert_eq!(sheet["cases"][0]["id"], "unit-1");
+        assert_eq!(sheet["cases"][0]["status"], "pending");
+        assert_eq!(fs::read(w.path("cases.json"))?, benchmark);
+        let template = fs::read(w.path(output))?;
+        w.refuses(
+            &[
+                "eval-adjudicate",
+                "prepare",
+                "--cases",
+                "cases.json",
+                "--out",
+                output,
+            ],
+            "create new review",
+        )?;
+        assert_eq!(fs::read(w.path(output))?, template);
+    }
+    Ok(())
+}
+
+#[test]
+fn template_cli_case() -> TestResult {
+    let w = sandbox()?;
+    w.write("cases.json", &adjudication_benchmark())?;
+    w.write("invalid-review.json", &json!({"cases": []}))?;
+    let original = fs::read(w.path("cases.json"))?;
+    for (args, code) in [
+        (
+            &[
+                "eval-adjudicate",
+                "validate",
+                "--cases",
+                "cases.json",
+                "--review",
+                "invalid-review.json",
+            ][..],
+            1,
+        ),
+        (
+            &[
+                "eval-adjudicate",
+                "validate",
+                "--review",
+                "invalid-review.json",
+                "--unknown-option",
+            ][..],
+            2,
+        ),
+    ] {
+        assert_eq!(w.run(args)?.status.code(), Some(code));
+        assert_eq!(fs::read(w.path("cases.json"))?, original);
+        assert_eq!(fs::read_dir(w.path("."))?.count(), 3);
+    }
+    let guide = include_str!("../../../../evaluation/README.md");
+    assert!(
+        guide.contains("application failure exits 1") && guide.contains("argument error exits 2")
+    );
+    Ok(())
+}
+
+#[test]
+fn template_cli_control() -> TestResult {
+    let w = sandbox()?;
+    w.write("cases.json", &adjudication_benchmark())?;
+    let original = fs::read(w.path("cases.json"))?;
+    success(
+        &w,
+        &[
+            "eval-adjudicate",
+            "prepare",
+            "--cases",
+            "cases.json",
+            "--out",
+            "review.json",
+        ],
+    )?;
+    let review = fs::read(w.path("review.json"))?;
+    let doc: Value = serde_json::from_slice(&review)?;
+    assert_eq!(doc["cases"][0]["status"], "pending");
+    assert!(
+        success(
+            &w,
+            &[
+                "eval-adjudicate",
+                "validate",
+                "--cases",
+                "cases.json",
+                "--review",
+                "review.json"
+            ]
+        )?
+        .contains("valid")
+    );
+    assert_eq!(fs::read(w.path("cases.json"))?, original);
+    assert_eq!(fs::read(w.path("review.json"))?, review);
+    assert_eq!(fs::read_dir(w.path("."))?.count(), 3);
+    Ok(())
+}
+
+#[test]
+fn web_guide_case() -> TestResult {
+    let w = sandbox()?;
+    let help = success(&w, &["web-import", "--help"])?;
+    assert!(help.contains("<URL>") && help.contains("--out"));
+    for unsupported in ["--resume", "--manifest"] {
+        assert!(!help.contains(unsupported));
+        let result = w.run(&[
+            "web-import",
+            "https://example.invalid/chapter",
+            "--out",
+            "novel",
+            unsupported,
+        ])?;
+        assert_eq!(result.status.code(), Some(2));
+        assert!(!w.path("novel").exists());
+    }
+    let guide = include_str!("../../../../skills/revayat-novel/references/web-novels.md");
+    let resume = include_str!("../../../../commands/revayat-novel-resume.md");
+    for (reference, stale) in [
+        (guide, "creates an ordered EPUB snapshot"),
+        (guide, "Resume verifies the acquisition record"),
+        (resume, "Use the resume mode of"),
+        (
+            include_str!("../../../../README.md"),
+            "automatically creates an EPUB",
+        ),
+        (
+            include_str!("../../../../README.fa.md"),
+            "خودکار یک فایل `EPUB`",
+        ),
+    ] {
+        assert!(
+            !reference.contains(stale),
+            "guide advertises an unsupported operation"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn web_guide_control() -> TestResult {
+    let w = sandbox()?;
+    fs::create_dir(w.path("chapters"))?;
+    for (name, title) in [("02.html", "Second chapter"), ("01.html", "First chapter")] {
+        fs::write(
+            w.path(format!("chapters/{name}")),
+            format!("<article><h1>{title}</h1><p>A sample paragraph.</p></article>"),
+        )?;
+    }
+    let actual: Value = w.ok(&["extract", "chapters", "--out", "novel", "--json"])?;
+    assert_eq!(actual["chapters"], 2);
+    let book = load_book(w.path("novel/book.json"))?;
+    assert_eq!(
+        [
+            book.chapters[0].title.as_str(),
+            book.chapters[1].title.as_str()
+        ],
+        ["First chapter", "Second chapter"]
+    );
+    Ok(())
+}
+
+#[test]
+fn scan_guide_raster_contract() -> TestResult {
+    let w = sandbox()?;
+    for mode in ["survey", "preview", "run"] {
+        let help = success(&w, &["clean-scan", mode, "--help"])?;
+        assert!(
+            help.contains("raster"),
+            "{mode} needs to identify the input type"
+        );
+    }
+    let help = success(&w, &["clean-scan", "run", "--help"])?;
+    assert!(help.contains(".png") || help.contains("PNG"));
+    let guide = include_str!("../../../../skills/revayat-novel/references/watermarks.md");
+    assert!(!guide.contains("inspect the source PDF") && !guide.contains("cleaned.pdf"));
+    Ok(())
+}
+
+fn checkout(w: &Workspace) -> TestResult {
+    let result = Command::new("git")
+        .args(["init", "--quiet", "--template="])
+        .current_dir(w.path("."))
+        .output()?;
+    assert!(
+        result.status.success(),
+        "temporary Git checkout failed: {result:?}"
+    );
+    fs::write(w.path(".gitignore"), include_str!("../../../../.gitignore"))?;
+    Ok(())
+}
+
+fn check_ignored(w: &Workspace, path: &str, expected: bool) -> TestResult {
+    let result = Command::new("git")
+        .args([
+            "-c",
+            "core.excludesFile=",
+            "check-ignore",
+            "--no-index",
+            "--",
+            path,
+        ])
+        .current_dir(w.path("."))
+        .output()?;
+    assert_eq!(
+        result.status.code(),
+        Some(if expected { 0 } else { 1 }),
+        "{path}: {result:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn private_work_case() -> TestResult {
+    let w = sandbox()?;
+    checkout(&w)?;
+    fs::write(w.path("input.txt"), "A synthetic chapter.")?;
+    fs::create_dir(w.path("mixed"))?;
+    for directory in ["edition-sample", "mixed"] {
+        success(&w, &["extract", "input.txt", "--out", directory])?;
+        for artifact in [
+            "book.json",
+            "source.pdf",
+            "chunks/out_sheet-0001-synthetic.md",
+            "logs/revayat-novel_2020-01-01_00-00-00_UTC.log",
+        ] {
+            check_ignored(&w, &format!("{directory}/{artifact}"), true)?;
+        }
+    }
+    check_ignored(&w, "edition-sample/unknown-derived-file", true)?;
+    Ok(())
+}
+
+#[test]
+fn private_work_control() -> TestResult {
+    let w = sandbox()?;
+    checkout(&w)?;
+    fs::write(w.path("input.txt"), "A synthetic chapter.")?;
+    fs::create_dir(w.path("mixed"))?;
+    fs::write(w.path("mixed/source.rs"), "fn main() {}")?;
+    fs::write(w.path("mixed/.gitignore"), "*.scratch\n")?;
+    success(&w, &["extract", "input.txt", "--out", "mixed"])?;
+    assert_eq!(
+        fs::read_to_string(w.path("mixed/.gitignore"))?,
+        "*.scratch\n"
+    );
+    for visible in [
+        "input.txt",
+        "mixed/source.rs",
+        "tests/fixtures/example.docx",
+    ] {
+        check_ignored(&w, visible, false)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn text_directory_case() -> TestResult {
+    let w = sandbox()?;
+    fs::create_dir(w.path("text-only"))?;
+    fs::write(w.path("text-only/01.txt"), "First text chapter.")?;
+    w.refuses(&["extract", "text-only", "--out", "work"], "no .html")?;
+    let help = success(&w, &["extract", "--help"])?;
+    for description in [".txt", ".md", ".html", "lexical"] {
+        assert!(help.contains(description), "missing {description}: {help}");
+    }
+    Ok(())
+}
+
+#[test]
+fn text_directory_control() -> TestResult {
+    let w = sandbox()?;
+    for (name, contents, output) in [
+        ("chapter.txt", "A plain paragraph.", "plain"),
+        (
+            "chapter.md",
+            "# Title\n\n**Literal** paragraph.",
+            "markdown",
+        ),
+    ] {
+        fs::write(w.path(name), contents)?;
+        let result: Value = w.ok(&["extract", name, "--out", output, "--json"])?;
+        assert_eq!(result["source_format"], "text");
+        let book = load_book(w.path(output).join("book.json"))?;
+        let actual = book.chapters[0]
+            .blocks
+            .iter()
+            .map(|block| block.runs()[0].text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        assert_eq!(actual, contents);
+    }
+    fs::create_dir(w.path("chapters"))?;
+    for (name, title) in [("2.htm", "Two"), ("10.html", "Ten")] {
+        fs::write(
+            w.path("chapters").join(name),
+            format!("<article><h1>{title}</h1><p>Body</p></article>"),
+        )?;
+    }
+    let _: Value = w.ok(&["extract", "chapters", "--out", "ordered", "--json"])?;
+    let book = load_book(w.path("ordered/book.json"))?;
+    assert_eq!(
+        [
+            book.chapters[0].title.as_str(),
+            book.chapters[1].title.as_str()
+        ],
+        ["Ten", "Two"]
+    );
     Ok(())
 }
 
@@ -252,7 +633,14 @@ fn scan_roundtrip_protects_source_and_validates_render_evidence() -> TestResult 
         "miner",
     ])?;
     assert_eq!(result["mode"], "mineru");
-    assert_eq!(load_book(w.path("miner/book.json"))?.chapters.len(), 1);
+    assert_eq!(result["reviewable"], false);
+    assert!(!w.path("miner/book.json").exists());
+    assert_eq!(
+        load_book(w.path("miner/mineru-intermediate.json"))?
+            .chapters
+            .len(),
+        1
+    );
     Ok(())
 }
 

@@ -138,6 +138,15 @@ pub struct Chapter {
     pub provenance: Option<ChapterProvenance>,
 }
 
+impl Chapter {
+    pub fn authored_navigation_title(&self) -> Option<&str> {
+        self.provenance
+            .as_ref()
+            .filter(|source| source.authored_navigation_title && !self.title.trim().is_empty())
+            .map(|_| self.title.as_str())
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Footnote {

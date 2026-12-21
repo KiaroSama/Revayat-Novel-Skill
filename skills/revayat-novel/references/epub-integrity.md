@@ -8,7 +8,10 @@ do not delete references or add empty substitutes to silence the refusal.
 An EPUB fragment is identified by both its document and its local ID. The reader
 resolves cross-document notes before removing their bodies from narrative flow.
 Repeated references receive distinct native-note records with the same retained
-body, consistent with the builder's one-anchor-per-note contract. Ordinary links
+body, consistent with the builder's one-anchor-per-note contract. For new EPUB,
+saved HTML and web imports, explicit `endnote` and `rearnote` roles become Word
+endnotes. Explicit footnotes and untyped note targets use Word footnotes. An
+existing book retains the note placement already recorded in its IR. Ordinary links
 with duplicate IDs in different files are given distinct book-wide anchors.
 Images are emitted at their actual DOM position and stored by full content hash;
 equal basenames do not imply equal pictures. Bare text, nested lists and pre/code

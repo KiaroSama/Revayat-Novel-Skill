@@ -7,6 +7,7 @@ use crate::{
     fonts::FONT_RUN,
     lists::Numbering,
     opc::{PR, R, escape, note_tag},
+    profile::{FontProfile, FontRole, ProfileRun},
 };
 
 #[derive(Default)]
@@ -59,12 +60,16 @@ pub(crate) struct Renderer<'a> {
     bookmark_id: usize,
     anchors: BTreeMap<&'a str, String>,
     pub(crate) numbering: Numbering,
+    profile: Option<&'a FontProfile>,
+    illustrations: Option<&'a crate::IllustrationProfile>,
 }
 
 impl<'a> Renderer<'a> {
     pub fn new(
         assets: &'a BTreeMap<&'a str, String>,
         notes: &'a BTreeMap<&'a str, (usize, NotePlacement)>,
+        profile: Option<&'a FontProfile>,
+        illustrations: Option<&'a crate::IllustrationProfile>,
     ) -> Self {
         Self {
             assets,
@@ -73,6 +78,8 @@ impl<'a> Renderer<'a> {
             bookmark_id: 0,
             anchors: BTreeMap::new(),
             numbering: Numbering::default(),
+            profile,
+            illustrations,
         }
     }
 
@@ -102,26 +109,22 @@ impl<'a> Renderer<'a> {
         rels: &mut Relationships,
     ) -> Result<(), OoxmlError> {
         for block in blocks {
+            let role = self.profile.map(|profile| profile.block_role(block));
             match block {
                 Block::Paragraph {
                     id, runs, style, ..
                 } => {
-                    let text = self.runs(runs, rels)?;
+                    let text = self.runs_with_role(runs, rels, role)?;
                     let properties = style
                         .as_deref()
                         .map_or_else(String::new, |name| self.numbering.properties(name));
-                    out.push_str(&styled_paragraph(
-                        &self.bookmarked(id, &text),
-                        style.as_deref(),
-                        &properties,
-                    ));
+                    let text = self.bookmarked(id, &text);
+                    out.push_str(&self.aligned(&text, style.as_deref(), &properties, role));
                 }
                 Block::Heading { id, level, runs } => {
-                    let text = self.runs(runs, rels)?;
-                    out.push_str(&paragraph(
-                        &self.bookmarked(id, &text),
-                        Some(&format!("Heading{level}")),
-                    ));
+                    let text = self.runs_with_role(runs, rels, role)?;
+                    let text = self.bookmarked(id, &text);
+                    out.push_str(&self.aligned(&text, Some(&format!("Heading{level}")), "", role));
                 }
                 Block::Table { rows, .. } => self.table(out, rows, rels)?,
                 Block::Image {
@@ -135,17 +138,35 @@ impl<'a> Renderer<'a> {
                         .assets
                         .get(asset_id.as_str())
                         .ok_or_else(|| OoxmlError::Image(format!("missing asset {asset_id}")))?;
-                    let rel = rels.add("image", target, false);
+                    let illustration = self
+                        .illustrations
+                        .and_then(|profile| profile.entries.get(id));
+                    let rel = rels.add(
+                        "image",
+                        illustration.map_or(target, |entry| &entry.target),
+                        false,
+                    );
                     self.drawing_id += 1;
                     out.push_str(&paragraph(
                         &self.bookmarked(
                             id,
-                            &drawing(self.drawing_id, &rel, *width_emu, *height_emu),
+                            &drawing(
+                                self.drawing_id,
+                                &rel,
+                                *width_emu,
+                                *height_emu,
+                                illustration.map(|entry| entry.description.as_str()),
+                            ),
                         ),
                         None,
                     ));
                     if !caption.is_empty() {
-                        out.push_str(&paragraph(&self.runs(caption, rels)?, Some("Caption")));
+                        out.push_str(&self.aligned(
+                            &self.runs_with_role(caption, rels, role)?,
+                            Some("Caption"),
+                            "",
+                            role,
+                        ));
                     }
                 }
                 Block::PageBreak { id } => out.push_str(&paragraph(
@@ -175,6 +196,15 @@ impl<'a> Renderer<'a> {
         runs: &[TextRun],
         rels: &mut Relationships,
     ) -> Result<String, OoxmlError> {
+        self.runs_with_role(runs, rels, None)
+    }
+
+    pub(crate) fn runs_with_role(
+        &self,
+        runs: &[TextRun],
+        rels: &mut Relationships,
+        role: Option<FontRole>,
+    ) -> Result<String, OoxmlError> {
         let mut result = String::new();
         let mut line = Vec::new();
         let lines: Vec<_> = runs
@@ -190,7 +220,7 @@ impl<'a> Renderer<'a> {
         for (run, normalized) in runs.iter().zip(&lines) {
             for (i, text) in normalized.split('\n').enumerate() {
                 if i > 0 {
-                    self.line(&mut result, &line, rels)?;
+                    self.line(&mut result, &line, rels, role)?;
                     line.clear();
                     result.push_str("<w:r><w:br/></w:r>");
                 }
@@ -199,7 +229,7 @@ impl<'a> Renderer<'a> {
                 }
             }
         }
-        self.line(&mut result, &line, rels)?;
+        self.line(&mut result, &line, rels, role)?;
         Ok(result)
     }
 
@@ -208,6 +238,7 @@ impl<'a> Renderer<'a> {
         out: &mut String,
         items: &[(&TextRun, &str, bool)],
         rels: &mut Relationships,
+        role: Option<FontRole>,
     ) -> Result<(), OoxmlError> {
         let joined: String = items.iter().map(|(_, t, _)| *t).collect();
         let isolated = isolate_persian_line(&joined);
@@ -243,7 +274,11 @@ impl<'a> Renderer<'a> {
                 }
             }
             for (run, text, include_note) in group {
-                self.run(out, run, text, *include_note)?;
+                let font = self
+                    .profile
+                    .zip(role)
+                    .map(|(profile, role)| profile.run(role, run));
+                self.run(out, run, text, *include_note, font)?;
             }
             if link.is_some() {
                 out.push_str("</w:hyperlink>");
@@ -261,16 +296,29 @@ impl<'a> Renderer<'a> {
         run: &TextRun,
         text: &str,
         include_note: bool,
+        font: Option<ProfileRun>,
     ) -> Result<(), OoxmlError> {
         out.push_str("<w:r><w:rPr>");
         if run.verbatim {
             out.push_str(r#"<w:rStyle w:val="RevayatVerbatim"/>"#);
         }
-        out.push_str(FONT_RUN);
-        if run.bold {
+        if let Some(font) = font {
+            let name = font.family();
+            let size = font.half_points;
+            let bold = u8::from(font.bold());
+            let italic = u8::from(font.italic);
+            let _ = write!(
+                out,
+                r#"<w:rFonts w:ascii="{name}" w:hAnsi="{name}" w:cs="{name}" w:eastAsia="{name}"/><w:b w:val="{bold}"/><w:bCs w:val="{bold}"/><w:i w:val="{italic}"/><w:iCs w:val="{italic}"/>"#
+            );
+            let _ = write!(out, r#"<w:sz w:val="{size}"/><w:szCs w:val="{size}"/>"#);
+        } else {
+            out.push_str(FONT_RUN);
+        }
+        if font.is_none() && run.bold {
             out.push_str("<w:b/><w:bCs/>");
         }
-        if run.italic {
+        if font.is_none() && run.italic {
             out.push_str("<w:i/><w:iCs/>");
         }
         if run.strikethrough {
@@ -312,6 +360,20 @@ impl<'a> Renderer<'a> {
         }
         out.push_str("</w:r>");
         Ok(())
+    }
+
+    pub(crate) fn aligned(
+        &self,
+        payload: &str,
+        style: Option<&str>,
+        properties: &str,
+        role: Option<FontRole>,
+    ) -> String {
+        let alignment = self
+            .profile
+            .zip(role)
+            .map_or("start", |(profile, role)| profile.alignment(role));
+        styled_paragraph(payload, style, properties, alignment)
     }
 
     fn table(
@@ -435,20 +497,27 @@ fn literal_run(text: &str) -> String {
 }
 
 pub(crate) fn paragraph(payload: &str, style: Option<&str>) -> String {
-    styled_paragraph(payload, style, "")
+    styled_paragraph(payload, style, "", "start")
 }
 
-fn styled_paragraph(payload: &str, style: Option<&str>, properties: &str) -> String {
+fn styled_paragraph(
+    payload: &str,
+    style: Option<&str>,
+    properties: &str,
+    alignment: &str,
+) -> String {
     let style = style.map_or_else(String::new, |name| {
         format!(r#"<w:pStyle w:val="{}"/>"#, escape(name))
     });
     format!(
-        r#"<w:p><w:pPr>{style}{properties}<w:bidi/><w:jc w:val="start"/></w:pPr>{payload}</w:p>"#
+        r#"<w:p><w:pPr>{style}{properties}<w:bidi/><w:jc w:val="{alignment}"/></w:pPr>{payload}</w:p>"#
     )
 }
 
-fn drawing(id: usize, rel: &str, w: u64, h: u64) -> String {
+fn drawing(id: usize, rel: &str, w: u64, h: u64, description: Option<&str>) -> String {
+    let description =
+        description.map_or_else(String::new, |text| format!(r#" descr="{}""#, escape(text)));
     format!(
-        r#"<w:r><w:drawing><wp:inline><wp:extent cx="{w}" cy="{h}"/><wp:docPr id="{id}" name="Image {id}"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="{id}" name="Image {id}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="{rel}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{w}" cy="{h}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#
+        r#"<w:r><w:drawing><wp:inline><wp:extent cx="{w}" cy="{h}"/><wp:docPr id="{id}" name="Image {id}"{description}/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="{id}" name="Image {id}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="{rel}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{w}" cy="{h}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#
     )
 }

@@ -48,6 +48,15 @@ venv/
 # that only knows `work/` is a rule that fails on exactly the run that matters.
 *_revayat-novel/
 /work*/
+book.json
+source.pdf
+**/chunks/out_*.md
+**/chunks/out_*.json
+**/pages/out_*.md
+**/pages/out_*.json
+**/logs/revayat-novel_*_UTC*.log
+!tests/fixtures/**
+!crates/**/tests/fixtures/**
 /out*/
 /run*/
 *.docx

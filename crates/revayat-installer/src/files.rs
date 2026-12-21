@@ -516,16 +516,19 @@ pub(crate) fn pointer(original: &[u8], paths: &[PathBuf]) -> Option<Vec<u8>> {
         .join(eol),
     );
     for path in paths {
-        let path = path
-            .to_str()?
-            .trim_start_matches(r"\\?\")
-            .replace('\\', "/");
+        let path = path.to_str()?;
+        let (prefix, path) = if let Some(network) = path.strip_prefix(r"\\?\UNC\") {
+            ("//", network)
+        } else {
+            ("", path.trim_start_matches(r"\\?\"))
+        };
+        let path = path.replace('\\', "/");
         if path.chars().any(|c| c.is_control() || c == '`') {
             return None;
         }
         updated.push_str(eol);
         updated.push_str(&format!(
-            "- `{path}/SKILL.md` (`{{SKILL_DIR}}` is `{path}`)."
+            "- `{prefix}{path}/SKILL.md` (`{{SKILL_DIR}}` is `{prefix}{path}`)."
         ));
     }
     updated.push_str(eol);
@@ -545,6 +548,39 @@ mod tests {
     fn pointer_rejects_inline_and_unpaired_markers() {
         assert!(pointer(format!("inline {BEGIN}\n{END}").as_bytes(), &[]).is_none());
         assert!(pointer(BEGIN.as_bytes(), &[]).is_none());
+    }
+
+    #[test]
+    fn network_pointer_case() -> Result<(), Box<dyn std::error::Error>> {
+        for (path, expected) in [
+            (r"\\?\UNC\server\share\skills", "//server/share/skills"),
+            (r"\\?\UNC\server\share\کتاب", "//server/share/کتاب"),
+        ] {
+            let bytes = pointer(b"", &[PathBuf::from(path)]).ok_or("missing pointer")?;
+            let rendered = std::str::from_utf8(&bytes)?;
+            assert!(
+                rendered.contains(&format!(
+                    "- `{expected}/SKILL.md` (`{{SKILL_DIR}}` is `{expected}`)."
+                )),
+                "{path}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn network_pointer_control() -> Result<(), Box<dyn std::error::Error>> {
+        for (path, expected) in [
+            (r"\\server\share\skills", "//server/share/skills"),
+            (r"\\?\C:\skills", "C:/skills"),
+        ] {
+            let bytes = pointer(b"", &[PathBuf::from(path)]).ok_or("missing pointer")?;
+            assert!(std::str::from_utf8(&bytes)?.contains(&format!("- `{expected}/SKILL.md`")));
+        }
+        for path in [r"\\?\UNC\server\share\bad`name", "C:\\bad\nname"] {
+            assert!(pointer(b"", &[PathBuf::from(path)]).is_none());
+        }
+        Ok(())
     }
 
     #[test]

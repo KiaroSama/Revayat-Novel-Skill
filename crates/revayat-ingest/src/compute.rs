@@ -137,20 +137,28 @@ pub(crate) fn run(rgba: &mut [u8], mode: u32) -> Option<usize> {
     if gpu.failed {
         return None;
     }
-    let mut total = 0;
-    for tile in rgba.chunks_mut(16 * 1024 * 1024) {
-        let result =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| gpu.execute(tile, mode)));
-        let Ok(Some(count)) = result else {
-            gpu.failed = true;
-            eprintln!("GPU dispatch or readback failed, using CPU");
-            return None;
-        };
-        total += count;
+    let result = run_tiles(rgba, 16 * 1024 * 1024, |tile| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| gpu.execute(tile, mode)))
+            .ok()
+            .flatten()
+    });
+    if result.is_none() {
+        gpu.failed = true;
+        eprintln!("GPU dispatch or readback failed, using CPU");
     }
-    Some(total)
+    result
 }
 
+pub(crate) fn run_tiles(
+    rgba: &mut [u8],
+    tile_bytes: usize,
+    mut execute: impl FnMut(&mut [u8]) -> Option<usize>,
+) -> Option<usize> {
+    rgba.chunks_mut(tile_bytes)
+        .try_fold(0, |total, tile| execute(tile).map(|count| total + count))
+}
+
+/// A false result can leave completed tiles composited. The CPU can safely replay all pixels.
 pub fn composite_white(image: &mut image::RgbaImage) -> bool {
     run(image.as_mut(), 1).is_some()
 }

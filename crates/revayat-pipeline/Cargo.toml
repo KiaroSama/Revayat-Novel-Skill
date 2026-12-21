@@ -6,14 +6,12 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-chrono.workspace = true
 image.workspace = true
-indexmap.workspace = true
-regex.workspace = true
 revayat-core.workspace = true
 revayat-ingest.workspace = true
 revayat-ooxml.workspace = true
 revayat-persian.workspace = true
+same-file.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

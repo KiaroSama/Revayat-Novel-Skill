@@ -4,17 +4,20 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use hayro::{PixmapSettings, RenderCache, RenderSettings};
+use hayro::{
+    PixmapSettings, RenderCache, RenderSettings,
+    vello_cpu::{Pixmap, peniko::ImageAlphaType},
+};
 use hayro_interpret::{
-    BlendMode, CacheKey, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageData,
-    ImageDrawProps, InterpreterCache, InterpreterSettings, LumaData, SoftMask, TransformExt,
+    BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps,
+    InterpreterCache, InterpreterSettings, SoftMask, TransformExt,
     font::{Glyph, GlyphRun},
     hayro_cmap::BfString,
     interpret_page,
     kurbo::{BezPath, Point, Rect, Shape},
 };
-use hayro_syntax::{Filter, Pdf, page::Page};
-use image::{DynamicImage, ImageBuffer, ImageFormat};
+use hayro_syntax::{Pdf, page::Page};
+use image::{DynamicImage, ImageDecoder, Limits, codecs::png::PngDecoder};
 use revayat_core::{
     AssetRecord, Block, BookDocument, Chapter, ChapterProvenance, PageGeometry, PageProvenance,
     SourceFormat, TextRun, sha256_bytes,
@@ -23,7 +26,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     IngestError,
-    assets::{check_pixels, paragraph, read_file, source_title, store_image, write_new},
+    assets::{
+        ImageDerivation, MAX_IMAGE_BYTES, check_pixels, paragraph, pdf_derivations_name, read_file,
+        source_title, write_derivations, write_new,
+    },
     error::invalid,
 };
 
@@ -37,6 +43,19 @@ mod pdf_contracts;
 #[path = "pdf_scan.rs"]
 mod scan;
 pub use scan::native_scan_rasters;
+
+mod census;
+use census::{image_union_area, inspect_with_rasters};
+#[path = "pdf/fonts.rs"]
+mod fonts;
+mod navigation;
+pub use fonts::rendered_pdf_font_names;
+pub use navigation::{PdfBookmark, PdfDestination, PdfLink, PdfNavigation, read_pdf_navigation};
+#[path = "pdf/image.rs"]
+mod pdf_image;
+use pdf_image::{Orientation, image_dimensions_emu};
+
+pub(crate) const CENSUS_VERSION: u8 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PdfPageSummary {
@@ -139,6 +158,8 @@ struct PageContent<'a, 'dir> {
     chars: usize,
     text_area: f64,
     image_area: f64,
+    image_bounds: Option<Vec<Rect>>,
+    clip_depth: usize,
     native_raster_reliable: bool,
     content: Vec<Content>,
     image_output: Option<&'a mut ImageOutput<'dir>>,
@@ -148,7 +169,8 @@ struct PageContent<'a, 'dir> {
 struct ImageOutput<'a> {
     dir: &'a Path,
     records: BTreeMap<String, AssetRecord>,
-    seen: HashMap<u128, AssetRecord>,
+    seen: HashMap<(u128, Orientation), AssetRecord>,
+    derivations: Option<BTreeSet<ImageDerivation>>,
 }
 
 impl Device<'_> for PageContent<'_, '_> {
@@ -157,6 +179,7 @@ impl Device<'_> for PageContent<'_, '_> {
     }
     fn push_clip_path(&mut self, _: &ClipPath) {
         self.native_raster_reliable = false;
+        self.clip_depth += 1;
     }
     fn push_transparency_group(
         &mut self,
@@ -169,7 +192,9 @@ impl Device<'_> for PageContent<'_, '_> {
         self.native_raster_reliable &=
             opacity == 1.0 && mask.is_none() && blend == BlendMode::Normal;
     }
-    fn pop_clip(&mut self) {}
+    fn pop_clip(&mut self) {
+        self.clip_depth = self.clip_depth.saturating_sub(1);
+    }
     fn pop_transparency_group(&mut self) {}
 
     fn draw_glyph_run(&mut self, run: &GlyphRun<'_, '_>, props: DrawProps<'_>, mode: &DrawMode) {
@@ -297,115 +322,9 @@ impl Device<'_> for PageContent<'_, '_> {
         }
     }
 
-    fn draw_image(&mut self, img: Image<'_, '_>, props: ImageDrawProps<'_>) {
-        let Image::Raster(image) = img else {
-            self.native_raster_reliable = false;
-            return;
-        };
-        let placed = props.transform.transform_rect_bbox(Rect::new(
-            0.0,
-            0.0,
-            f64::from(image.width()),
-            f64::from(image.height()),
-        ));
-        let [a, b, c, d, ..] = props.transform.as_coeffs();
-        self.native_raster_reliable &= self.image_area == 0.0
-            && a > 0.0
-            && d > 0.0
-            && (b * f64::from(image.width())).abs() < 0.001
-            && (c * f64::from(image.height())).abs() < 0.001
-            && (placed.x0 - self.area.x0).abs() < 0.001
-            && (placed.y0 - self.area.y0).abs() < 0.001
-            && (placed.x1 - self.area.x1).abs() < 0.001
-            && (placed.y1 - self.area.y1).abs() < 0.001;
-        let rect = placed.intersect(self.area);
-        self.image_area = self.image_area.max(rect.area());
-        let Some(output) = self.image_output.as_deref_mut() else {
-            return;
-        };
-        if self.error.is_some() {
-            return;
-        }
-        let key = image.cache_key();
-        let result = (|| {
-            if let Some(asset) = output.seen.get(&key) {
-                return Ok(asset.clone());
-            }
-            check_pixels(image.width(), image.height())?;
-            let stream = image.stream();
-            let dict = stream.dict();
-            use hayro_syntax::object::dict::keys::{DECODE, MASK, SMASK};
-            let original = stream.filters().as_slice() == [Filter::DctDecode]
-                && !dict.contains_key(DECODE)
-                && !dict.contains_key(MASK)
-                && !dict.contains_key(SMASK);
-            let asset = if original {
-                store_image(output.dir, &mut output.records, &stream.raw_data(), true)?
-            } else {
-                let mut pixels = None;
-                image.with_rgba(|data, alpha| pixels = Some((data, alpha)), None);
-                let (data, alpha) = pixels
-                    .ok_or_else(|| invalid("PDF image", "image decoder returned no pixels"))?;
-                store_image(
-                    output.dir,
-                    &mut output.records,
-                    &lossless_png(data, alpha)?,
-                    false,
-                )?
-            };
-            output.seen.insert(key, asset.clone());
-            Ok(asset)
-        })();
-        match result {
-            Ok(asset) => self.content.push(Content::Image(asset, rect)),
-            Err(error) => self.error = Some(error),
-        }
+    fn draw_image(&mut self, image: Image<'_, '_>, props: ImageDrawProps<'_>) {
+        self.collect_image(image, props);
     }
-}
-
-fn lossless_png(data: ImageData, alpha: Option<LumaData>) -> Result<Vec<u8>, IngestError> {
-    let (width, height) = (data.width(), data.height());
-    check_pixels(width, height)?;
-    let alpha = alpha
-        .map(|a| {
-            if (a.width, a.height) != (width, height) {
-                return Err(invalid("PDF image", "alpha and image dimensions differ"));
-            }
-            Ok(a.data)
-        })
-        .transpose()?;
-    let img = match (data, alpha) {
-        (ImageData::Rgb(rgb), None) => {
-            ImageBuffer::from_raw(width, height, rgb.data).map(DynamicImage::ImageRgb8)
-        }
-        (ImageData::Luma(gray), None) => {
-            ImageBuffer::from_raw(width, height, gray.data).map(DynamicImage::ImageLuma8)
-        }
-        (ImageData::Rgb(rgb), Some(alpha)) => {
-            let values = rgb
-                .data
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .zip(alpha)
-                .flat_map(|(p, a)| [p[0], p[1], p[2], a])
-                .collect();
-            ImageBuffer::from_raw(width, height, values).map(DynamicImage::ImageRgba8)
-        }
-        (ImageData::Luma(gray), Some(alpha)) => {
-            let values = gray
-                .data
-                .into_iter()
-                .zip(alpha)
-                .flat_map(|(l, a)| [l, a])
-                .collect();
-            ImageBuffer::from_raw(width, height, values).map(DynamicImage::ImageLumaA8)
-        }
-    }
-    .ok_or_else(|| invalid("PDF image", "pixel buffer does not match dimensions"))?;
-    let mut png = Cursor::new(Vec::new());
-    img.write_to(&mut png, ImageFormat::Png)?;
-    Ok(png.into_inner())
 }
 
 fn page_dimensions(page: &Page<'_>) -> Result<(f32, f32), IngestError> {
@@ -438,6 +357,8 @@ fn interpret<'a>(
         chars: 0,
         text_area: 0.0,
         image_area: 0.0,
+        image_bounds: Some(Vec::new()),
+        clip_depth: 0,
         native_raster_reliable: true,
         content: Vec::new(),
         image_output: output,
@@ -452,7 +373,12 @@ fn interpret<'a>(
             area,
             chars: device.chars,
             text_area: device.text_area,
-            image_area: device.image_area,
+            image_area: device
+                .image_bounds
+                .as_deref()
+                .map_or(area.area(), image_union_area),
+            image_bounds: None,
+            clip_depth: 0,
             native_raster_reliable: device.native_raster_reliable,
             content: device.content,
             image_output: None,
@@ -477,46 +403,6 @@ pub(crate) fn inspect_pdf_for_review(
 
 pub(crate) fn inspect_pdf_document(pdf: &Pdf) -> Result<PdfSummary, IngestError> {
     inspect_with_rasters(pdf).map(|(summary, _)| summary)
-}
-
-fn inspect_with_rasters(pdf: &Pdf) -> Result<(PdfSummary, BTreeSet<u32>), IngestError> {
-    let cache = InterpreterCache::new();
-    let mut pages = Vec::new();
-    let mut scanned_pages = Vec::new();
-    let mut native_rasters = BTreeSet::new();
-    let (mut text_area, mut document_area) = (0.0, 0.0);
-    for (index, page) in pdf.pages().iter().enumerate() {
-        let (content, width_pt, height_pt) = interpret(page, &cache, None)?;
-        let area = content.area.area();
-        let page_number = (index + 1) as u32;
-        let scanned = content.chars < 60 && content.image_area >= area * 0.5;
-        if scanned {
-            scanned_pages.push(page_number);
-            if content.native_raster_reliable {
-                native_rasters.insert(page_number);
-            }
-        }
-        let visible_text_area = content.text_area.min(area);
-        text_area += visible_text_area;
-        document_area += area;
-        pages.push(PdfPageSummary {
-            page_number,
-            width_pt,
-            height_pt,
-            text_coverage_ratio: visible_text_area / area,
-            scanned,
-            typeset_text: uses_text_margins(&content),
-        });
-    }
-    Ok((
-        PdfSummary {
-            page_count: pages.len(),
-            pages,
-            text_coverage_ratio: text_area / document_area,
-            scanned_pages,
-        },
-        native_rasters,
-    ))
 }
 
 fn uses_text_margins(content: &PageContent<'_, '_>) -> bool {
@@ -585,16 +471,7 @@ fn append_blocks(chapter: &mut Chapter, content: Vec<Content>, page: usize) {
                 prior = (!is_heading).then_some(position);
             }
             Content::Image(asset, rect) => {
-                let width_emu = if rect.width() > 0.0 {
-                    (rect.width() * 12_700.0).round().max(1.0) as u64
-                } else {
-                    u64::from(asset.width_px) * 9_525
-                };
-                let height_emu = if rect.height() > 0.0 {
-                    (rect.height() * 12_700.0).round().max(1.0) as u64
-                } else {
-                    u64::from(asset.height_px) * 9_525
-                };
+                let [width_emu, height_emu] = image_dimensions_emu(&asset, rect);
                 chapter.blocks.push(Block::Image {
                     id,
                     asset_id: asset.id,
@@ -663,6 +540,7 @@ pub fn read_pdf(path: &Path, assets_dir: &Path) -> Result<BookDocument, IngestEr
         dir: assets_dir,
         records: BTreeMap::new(),
         seen: HashMap::new(),
+        derivations: Some(BTreeSet::new()),
     };
     let mut chapter = Chapter {
         id: "ch0001".into(),
@@ -686,12 +564,16 @@ pub fn read_pdf(path: &Path, assets_dir: &Path) -> Result<BookDocument, IngestEr
                     title,
                     provenance: Some(ChapterProvenance {
                         source_sha256: digest.clone(),
+                        authored_navigation_title: true,
                         ..Default::default()
                     }),
                     ..Chapter::default()
                 };
             } else {
                 chapter.title = title;
+                if let Some(source) = &mut chapter.provenance {
+                    source.authored_navigation_title = true;
+                }
             }
         }
         let (page_content, width, height) = interpret(page, &cache, Some(&mut images))?;
@@ -718,6 +600,13 @@ pub fn read_pdf(path: &Path, assets_dir: &Path) -> Result<BookDocument, IngestEr
     book.chapters.push(chapter);
     book.assets = images.records.into_values().collect();
     book.validate()?;
+    if let Some(records) = images.derivations {
+        write_derivations(
+            &assets_dir.join(pdf_derivations_name(&digest)),
+            &digest,
+            &records,
+        )?;
+    }
     Ok(book)
 }
 
@@ -735,10 +624,101 @@ pub fn render_pdf_selection(
     dpi: f32,
     selection: Option<&BTreeSet<u32>>,
 ) -> Result<Vec<PathBuf>, IngestError> {
+    validate_render_dpi(dpi)?;
+    let pdf = open(read_file(path, MAX_PDF_BYTES)?)?;
+    rasterize_pages(&pdf, dpi, selection, |number, pixels| {
+        let output = out_dir.join(format!("page-{number:04}.png"));
+        let png = pixels
+            .into_png()
+            .map_err(|e| invalid("PDF render", e.to_string()))?;
+        write_new(
+            &output,
+            &crate::scan_clean::with_png_dpi(png, Some([f64::from(dpi); 2])),
+        )?;
+        Ok(output)
+    })
+}
+
+/// Verify the ordered PNG pixels against the same PDF bytes and rendering settings.
+pub fn verify_rendered_pdf_pages(
+    path: &Path,
+    sha256: &str,
+    dpi: f32,
+    pages: &[(PathBuf, &str)],
+) -> Result<(), IngestError> {
+    validate_render_dpi(dpi)?;
+    let bytes = read_file(path, MAX_PDF_BYTES)?;
+    if sha256_bytes(&bytes) != sha256 {
+        return Err(invalid(
+            "render proof",
+            "rendered PDF digest differs from the evidence",
+        ));
+    }
+    let pdf = open(bytes)?;
+    if pdf.pages().len() != pages.len() {
+        return Err(invalid(
+            "render proof",
+            "rendered PDF and review page counts differ",
+        ));
+    }
+    rasterize_pages(&pdf, dpi, None, |number, expected| {
+        let (path, digest) = &pages[number - 1];
+        let bytes = read_file(path, MAX_IMAGE_BYTES)?;
+        if sha256_bytes(&bytes) != *digest {
+            return Err(invalid(
+                "render proof",
+                format!("raster digest differs on page {number}"),
+            ));
+        }
+        let actual = decode_render_png(&bytes).map_err(|error| {
+            invalid(
+                "render proof",
+                format!("invalid PNG on page {number}: {error}"),
+            )
+        })?;
+        let size = (u32::from(expected.width()), u32::from(expected.height()));
+        if actual.dimensions() != size
+            || actual.into_raw() != expected.take_rgba8(ImageAlphaType::Alpha)
+        {
+            return Err(invalid(
+                "render proof",
+                format!("raster pixels differ from PDF page {number}"),
+            ));
+        }
+        Ok(())
+    })?;
+    Ok(())
+}
+
+fn decode_render_png(bytes: &[u8]) -> Result<image::RgbaImage, IngestError> {
+    if !bytes.ends_with(b"\0\0\0\0IEND\xaeB\x60\x82") {
+        return Err(invalid("review PNG", "missing terminal IEND chunk"));
+    }
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(u16::MAX.into());
+    limits.max_image_height = Some(u16::MAX.into());
+    let decoder = PngDecoder::with_limits(Cursor::new(bytes), limits)?;
+    if decoder.is_apng()? {
+        return Err(invalid("review PNG", "animated PNG is unsupported"));
+    }
+    let (width, height) = decoder.dimensions();
+    check_pixels(width, height)?;
+    Ok(DynamicImage::from_decoder(decoder)?.into_rgba8())
+}
+
+fn validate_render_dpi(dpi: f32) -> Result<(), IngestError> {
     if !dpi.is_finite() || dpi <= 0.0 {
         return Err(invalid("PDF render", "DPI must be finite and positive"));
     }
-    let pdf = open(read_file(path, MAX_PDF_BYTES)?)?;
+    Ok(())
+}
+
+fn rasterize_pages<T>(
+    pdf: &Pdf,
+    dpi: f32,
+    selection: Option<&BTreeSet<u32>>,
+    mut output: impl FnMut(usize, Pixmap) -> Result<T, IngestError>,
+) -> Result<Vec<T>, IngestError> {
     let pages = || {
         pdf.pages()
             .iter()
@@ -767,15 +747,10 @@ pub fn render_pdf_selection(
     let render = RenderSettings::default();
     pages()
         .map(|(i, page)| {
-            let output = out_dir.join(format!("page-{:04}.png", i + 1));
-            let png = hayro::render(page, &cache, &interpret, &render, &settings)
-                .into_png()
-                .map_err(|e| invalid("PDF render", e.to_string()))?;
-            write_new(
-                &output,
-                &crate::scan_clean::with_png_dpi(png, Some([f64::from(dpi); 2])),
-            )?;
-            Ok(output)
+            output(
+                i + 1,
+                hayro::render(page, &cache, &interpret, &render, &settings),
+            )
         })
         .collect()
 }

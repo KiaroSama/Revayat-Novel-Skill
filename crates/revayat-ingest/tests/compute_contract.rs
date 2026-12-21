@@ -19,3 +19,23 @@ fn unavailable_gpu_keeps_cpu_input_and_adapter_can_only_be_selected_once()
     assert_eq!(enable_gpu(), Err("device already selected"));
     Ok(())
 }
+
+// Revisit SNYK-RUST-NAGA-7251687 before accepting other shader sources.
+#[test]
+fn embedded_shader_is_the_only_scan_program() {
+    let compute = include_str!("../src/compute.rs");
+    let shader = include_bytes!("../src/scan.wgsl");
+    let expected = r#"device.create_shader_module(w::include_wgsl!("scan.wgsl"))"#;
+    let uses_only_scan = |source: &str| {
+        source.matches("create_shader_module").count() == 1 && source.contains(expected)
+    };
+    assert!(uses_only_scan(compute));
+    assert!(!uses_only_scan(
+        &compute.replace(expected, "device.create_shader_module(other)")
+    ));
+    assert!(!uses_only_scan(&format!("{compute} {expected}")));
+    assert_eq!(
+        revayat_core::sha256_bytes(shader),
+        "2719e0010f9ad5a52e080a634c88f6e0e166f84a12f088290dc81a3f2400a0d9"
+    );
+}

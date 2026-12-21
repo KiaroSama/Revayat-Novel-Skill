@@ -59,7 +59,7 @@ If it happens there too, check the document really has `w:bidi` -
 
 ## Persian shows as boxes or the wrong font
 
-Run `revayat-novel doctor` and confirm that the bundled static faces are available under `skills/revayat-novel/assets/fonts/vazirmatn/`. Rebuild with `revayat-novel build <work> --out <file.docx>` and inspect `word/fontTable.xml`, its font relationships, and the embedded font parts. Check `w:cs="Vazirmatn"` on Persian runs and confirm what the renderer actually used. Investigate `font-fallback` or box glyphs even if the package opens. Missing glyphs and missing bidi shaping are different problems.
+Run `revayat-novel doctor` and confirm that the bundled static faces are available under `skills/revayat-novel/assets/fonts/vazirmatn/`. Rebuild with `revayat-novel build <work> --out <file.docx>` and inspect `word/fontTable.xml`, its font relationships, and the embedded font parts. Check `w:cs="Vazirmatn"` on Persian runs and confirm what the renderer actually used. Inspect visual font fallback or box glyphs in the render. Package font problems appear as `font-embedding`, `font-default` or `font-run`. Use [the findings guide](findings.md) to interpret the result and check shaping separately.
 
 ## The book came out much shorter than expected
 
@@ -134,21 +134,19 @@ Run `revayat-novel pages status` against the current book and page manifest. A c
 
 ## `render-qa` says `source-missing` or `source-hash-mismatch`
 
-Two different diagnoses about the same artefact, `pages/source/page-NNNN.pdf`:
+- For a missing `pages/source/page-NNNN.pdf`, rerun `pages build` with the same
+  options. It restores absent splits when the retained `source.pdf` and the
+  new split bytes match the current manifest.
+- For `source-hash-mismatch`, restore the exact file from your source backup.
+  `pages build` leaves an existing changed split in place and reports the
+  mismatch. If the changed file is a split and you have the verified original
+  PDF, move the changed file aside before rerunning the build.
+- If `source.pdf` is missing or different, recover the exact original PDF from
+  your backup. If you have a different edition, extract it in a new work
+  directory and start fresh page review.
 
-- **`source-missing`** - the one-page PDF `pages build` cut is not there. Run
-  `pages build` again; it is safe on an existing run and re-cuts the sources.
-- **`source-hash-mismatch`** - a file *is* there and it is not the one the
-  manifest committed to. Something replaced it, and rendering it would compare
-  the translation against the wrong page. `pages build` again restores it.
-
-Either way the page comes back `unverified`, and `pages review` and `pages
-accept` both refuse until it is resolved. That is the gate working: the page
-route accepts a page by *comparison*, and every deterministic check reads only
-the translated side, so all of them would pass on a page nobody set beside its
-source.
-
-For page runs, use the manifest’s verified source identity. An unrelated PDF cannot establish page acceptance.
+Keep the manifest and receipts. An older page plan may require extraction and
+page review in a new work directory with the current version.
 
 ## Render or delivery checks refused
 
@@ -179,11 +177,12 @@ a collision suffix when necessary. Logs contain UTC levels, startup/runtime,
 exit status and sanitized exception locations; manuscript text, arguments and
 exception payloads are not recorded. Handles close on success and failure.
 
-Set `REVAYAT_NOVEL_LOG_DIR` to the translated file's parent directory. Without
-it, the CLI does not select a global log location. Every using agent must also
-write the workflow log required by [preservation-and-logging.md](preservation-and-logging.md)
-in that same output directory. If CLI logging cannot start, the console reports
-that limitation and retains the command's real result; the agent must resolve
-the logging failure before continuing translation.
+Pass `--log-dir <directory>` to request per-command logs under
+`<directory>/logs/`. If a requested file cannot be created or written, the
+CLI reports one warning on stderr and retains the command's exit status and
+stdout. Every using agent also writes the workflow log required by
+[preservation and logging](preservation-and-logging.md) beside the translated
+file.
+
 Logs are local diagnostic evidence; review them before sharing and remove old
 runs when no longer needed.

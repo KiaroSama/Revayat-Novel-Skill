@@ -14,37 +14,19 @@ use revayat_pipeline::{
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-fn make_pdf(path: &Path, scanned: bool) -> TestResult {
-    let content = if scanned {
-        "q 468 0 0 648 0 0 cm /Im1 Do Q"
-    } else {
-        "BT /F1 16 Tf 72 550 Td (Ali carried a letter into the house.) Tj ET"
-    };
-    let mut pdf = String::from("%PDF-1.4\n");
-    let mut offsets = Vec::new();
-    for (index, object) in [
-        "<< /Type /Catalog /Pages 2 0 R >>".into(),
-        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 468 648] /Resources << /Font << /F1 4 0 R >> /XObject << /Im1 6 0 R >> >> /Contents 5 0 R >>".into(),
-        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
-        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
-        "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceRGB /Filter /ASCIIHexDecode /Length 7 >>\nstream\n808080>\nendstream".into(),
-    ].into_iter().enumerate() {
-        offsets.push(pdf.len());
-        writeln!(pdf, "{} 0 obj\n{object}\nendobj", index + 1)?;
-    }
-    let xref = pdf.len();
-    pdf.push_str("xref\n0 7\n0000000000 65535 f \n");
-    for offset in offsets {
-        writeln!(pdf, "{offset:010} 00000 n ")?;
-    }
-    writeln!(
-        pdf,
-        "trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF"
-    )?;
-    fs::write(path, pdf)?;
-    Ok(())
-}
+#[path = "render_delivery/edition.rs"]
+mod edition;
+#[path = "render_delivery/intake.rs"]
+mod intake;
+#[path = "render_delivery/stage_identity.rs"]
+mod stage_identity;
+
+#[path = "render_delivery/pdf_fixture.rs"]
+mod pdf_fixture;
+#[path = "render_delivery/scan_index.rs"]
+mod scan_index;
+
+use pdf_fixture::{make_pdf, make_pdf_pages, make_pdf_streams};
 
 fn reply(dir: &Path, sheet: &Worksheet) -> TestResult {
     let mut answer = sheet.clone();
@@ -72,6 +54,65 @@ fn pdf_work(work: &Path, scanned: bool) -> TestResult {
     make_pdf(&source, scanned)?;
     let book = revayat_ingest::read_pdf(&source, &work.join("assets"))?;
     save_book(work.join("book.json"), &book)?;
+    Ok(())
+}
+
+#[test]
+fn dotted_output_case() -> TestResult {
+    let names = [
+        ("draft.v2.docx", "draft.v2.pdf"),
+        ("draft.v3.docx", "draft.v3.pdf"),
+        ("کتاب.نسخه.۲.docx", "کتاب.نسخه.۲.pdf"),
+    ];
+    for (input, expected) in names {
+        assert_eq!(
+            render::wordrender_pdf_name(Path::new(input))?,
+            Path::new(expected)
+        );
+    }
+    if render::word_backend().is_none() {
+        assert!(std::env::var_os("REVAYAT_REQUIRE_RENDERER").is_none());
+        return Ok(());
+    }
+    let tmp = tempfile::tempdir()?;
+    let work = tmp.path();
+    let output = work.join("output");
+    pdf_work(work, false)?;
+    let book = revayat_core::load_book(work.join("book.json"))?;
+    for (input, expected) in names {
+        let docx = work.join(input);
+        revayat_ooxml::build_docx(&book, &docx, &Default::default())?;
+        let report = render::wordrender(&docx, &output, Duration::from_secs(30))?;
+        assert_eq!(report.pdf.file_name(), Some(std::ffi::OsStr::new(expected)));
+        assert!(fs::read(&report.pdf)?.starts_with(b"%PDF-"));
+    }
+    assert!(output.join("draft.v2.pdf").is_file());
+    assert!(output.join("draft.v3.pdf").is_file());
+    Ok(())
+}
+
+#[test]
+fn dotted_output_control() -> TestResult {
+    assert_eq!(
+        render::wordrender_pdf_name(Path::new("plain.docx"))?,
+        Path::new("plain.pdf")
+    );
+    if render::word_backend().is_none() {
+        assert!(std::env::var_os("REVAYAT_REQUIRE_RENDERER").is_none());
+        return Ok(());
+    }
+    let tmp = tempfile::tempdir()?;
+    let work = tmp.path();
+    pdf_work(work, false)?;
+    let book = revayat_core::load_book(work.join("book.json"))?;
+    let docx = work.join("plain.docx");
+    revayat_ooxml::build_docx(&book, &docx, &Default::default())?;
+    let rendered = render::wordrender(&docx, &work.join("output"), Duration::from_secs(30))?;
+    assert_eq!(
+        rendered.pdf.file_name(),
+        Some(std::ffi::OsStr::new("plain.pdf"))
+    );
+    assert!(fs::read(&rendered.pdf)?.starts_with(b"%PDF-"));
     Ok(())
 }
 
@@ -209,22 +250,34 @@ fn scanned_pdf_cannot_render_without_reviewed_ocr() -> TestResult {
     Ok(())
 }
 
-#[test]
-fn delivery_checks_sample_pdf_census_and_pins_the_reviewed_artifacts() -> TestResult {
-    let tmp = tempfile::tempdir()?;
-    let work = tmp.path();
+fn prepared_render_review(
+    work: &Path,
+    streams: &[&str],
+) -> Result<(RenderEvidence, StageEvidence, Vec<std::path::PathBuf>), Box<dyn Error>> {
+    prepared_render_review_with_chapter(
+        work,
+        streams,
+        Chapter {
+            id: "chapter".into(),
+            index: 1,
+            title: "The first letter".into(),
+            ..Chapter::default()
+        },
+    )
+}
+
+fn prepared_render_review_with_chapter(
+    work: &Path,
+    streams: &[&str],
+    chapter: Chapter,
+) -> Result<(RenderEvidence, StageEvidence, Vec<std::path::PathBuf>), Box<dyn Error>> {
     let mut book = BookDocument::new(
         SourceFormat::Text,
         revayat_core::sha256_bytes(b"Synthetic source"),
         "A letter",
         "en",
     );
-    book.chapters.push(Chapter {
-        id: "chapter".into(),
-        index: 1,
-        title: "The first letter".into(),
-        ..Chapter::default()
-    });
+    book.chapters.push(chapter);
     let book_path = work.join("book.json");
     save_book(&book_path, &book)?;
     let chunks = work.join("chunks");
@@ -244,18 +297,15 @@ fn delivery_checks_sample_pdf_census_and_pins_the_reviewed_artifacts() -> TestRe
     );
     let docx = work.join("candidate.docx");
     revayat_ooxml::build_docx(&book, &docx, &Default::default())?;
-    // A one-page synthetic PDF isolates evidence checks from external Word automation.
     let sample = work.join("test-render.pdf");
-    make_pdf(&sample, false)?;
+    make_pdf_streams(&sample, streams)?;
     let pngs = revayat_ingest::render_pdf_pages(&sample, &work.join("target"), 72.0)?;
-    let mut evidence = RenderEvidence {
-        document: EvidenceFile::capture(&docx)?,
-        pdf: EvidenceFile::capture(&sample)?,
-        pages: pngs
-            .iter()
-            .map(|path| EvidenceFile::capture(path))
-            .collect::<Result<_, _>>()?,
-    };
+    let evidence = RenderEvidence::capture(
+        EvidenceFile::capture(&docx)?,
+        EvidenceFile::capture(&sample)?,
+        &pngs,
+        72.0,
+    )?;
     let render_path = work.join("render.json");
     evidence.write(&render_path)?;
     let mut stage = StageEvidence {
@@ -269,45 +319,147 @@ fn delivery_checks_sample_pdf_census_and_pins_the_reviewed_artifacts() -> TestRe
             .map(|page| page.sha256.clone())
             .collect(),
     };
-    let write_stage = |stage: &StageEvidence| -> Result<_, Box<dyn Error>> {
-        let path = work.join(format!("{:?}.json", stage.stage));
-        fs::write(&path, serde_json::to_vec(stage)?)?;
-        Ok(path)
-    };
     for next in TranslationStage::ALL.into_iter().take(4) {
         stage.stage = next;
-        pages::record_stage(work, next, &write_stage(&stage)?, 0)?;
+        pages::record_stage(work, next, &write_stage(work, &stage)?, 0)?;
     }
     stage.stage = TranslationStage::RecheckAndRepair;
-    evidence.pages.push(evidence.pages[0].clone());
+    Ok((evidence, stage, pngs))
+}
+
+fn write_stage(work: &Path, stage: &StageEvidence) -> Result<std::path::PathBuf, Box<dyn Error>> {
+    let path = work.join(format!("{:?}.json", stage.stage));
+    fs::write(&path, serde_json::to_vec(stage)?)?;
+    Ok(path)
+}
+
+fn assign_render(work: &Path, stage: &mut StageEvidence, rendering: &RenderEvidence) -> TestResult {
+    let render_path = work.join("render.json");
+    rendering.write(&render_path)?;
+    stage.rendering = Some(EvidenceFile::capture(&render_path)?);
+    stage.reviewed_pages = rendering
+        .pages
+        .iter()
+        .map(|page| page.sha256.clone())
+        .collect();
+    Ok(())
+}
+
+#[test]
+fn page_raster_proof_case() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let work = tmp.path();
+    let (evidence, mut stage, pngs) = prepared_render_review(
+        work,
+        &["0 0 0 rg 20 20 25 25 re f", "0 0 0 rg 150 150 35 35 re f"],
+    )?;
+    assert_ne!(evidence.pages[0].sha256, evidence.pages[1].sha256);
+    for scenario in [
+        "repeated path",
+        "reordered paths",
+        "truncated PNG",
+        "wrong pixels",
+    ] {
+        let mut changed = evidence.clone();
+        let path = &pngs[0];
+        let original = fs::read(path)?;
+        match scenario {
+            "repeated path" => changed.pages[1] = changed.pages[0].clone(),
+            "reordered paths" => changed.pages.swap(0, 1),
+            "truncated PNG" => {
+                fs::write(path, &original[..original.len() / 2])?;
+                changed.pages[0].sha256 = revayat_core::sha256_file(path)?;
+            }
+            "wrong pixels" => {
+                fs::copy(&pngs[1], path)?;
+                changed.pages[0].sha256 = revayat_core::sha256_file(path)?;
+            }
+            _ => return Err("unknown raster fixture".into()),
+        }
+        assign_render(work, &mut stage, &changed)?;
+        let result = pages::record_stage(work, stage.stage, &write_stage(work, &stage)?, 0);
+        fs::write(path, &original)?;
+        assert!(result.is_err(), "accepted {scenario}");
+        assert!(
+            !revayat_core::RunState::load(work)?
+                .stages
+                .contains_key(&stage.stage)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn page_raster_proof_control() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let work = tmp.path();
+    let (evidence, mut stage, pngs) = prepared_render_review(work, &["", ""])?;
+    assert_ne!(pngs[0], pngs[1]);
+    assert_eq!(evidence.pages[0].sha256, evidence.pages[1].sha256);
+    let legacy = work.join("legacy-render.json");
+    fs::write(
+        &legacy,
+        serde_json::to_vec(&serde_json::json!({
+            "document": &evidence.document,
+            "pdf": &evidence.pdf,
+            "pages": pngs.iter().map(|path| EvidenceFile::capture(path)).collect::<Result<Vec<_>, _>>()?,
+        }))?,
+    )?;
+    stage.rendering = Some(EvidenceFile::capture(&legacy)?);
+    assert!(
+        pages::record_stage(work, stage.stage, &write_stage(work, &stage)?, 0).is_err_and(
+            |error| error
+                .to_string()
+                .contains("requires a fresh render and review")
+        )
+    );
+    assign_render(work, &mut stage, &evidence)?;
+    pages::record_stage(work, stage.stage, &write_stage(work, &stage)?, 0)?;
+    Ok(())
+}
+
+#[test]
+fn delivery_checks_sample_pdf_census_and_pins_the_reviewed_artifacts() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let work = tmp.path();
+    let (mut evidence, mut stage, pngs) =
+        prepared_render_review(work, &["BT /F1 16 Tf 72 550 Td (A letter.) Tj ET"])?;
+    let render_path = work.join("render.json");
+    let docx = evidence.document.path.clone();
+    let mut extra = evidence.pages[0].clone();
+    extra.number = 2;
+    extra.path.set_file_name("page-0002.png");
+    fs::copy(&pngs[0], work.join(&extra.path))?;
+    evidence.pages.push(extra);
     evidence.write(&render_path)?;
     stage.rendering = Some(EvidenceFile::capture(&render_path)?);
     stage.reviewed_pages.push(stage.reviewed_pages[0].clone());
     assert!(
-        pages::record_stage(work, stage.stage, &write_stage(&stage)?, 0)
+        pages::record_stage(work, stage.stage, &write_stage(work, &stage)?, 0)
             .is_err_and(|error| error.to_string().contains("counts differ"))
     );
 
     evidence.pages.pop();
     stage.reviewed_pages.pop();
     let actual_page = evidence.pages[0].clone();
-    let corrupt = work.join("corrupt.png");
-    fs::write(&corrupt, b"\x89PNG\r\n\x1a\n")?;
-    evidence.pages[0] = EvidenceFile::capture(&corrupt)?;
+    let original = fs::read(&pngs[0])?;
+    fs::write(&pngs[0], b"\x89PNG\r\n\x1a\n")?;
+    evidence.pages[0].sha256 = revayat_core::sha256_file(&pngs[0])?;
     stage.reviewed_pages[0].clone_from(&evidence.pages[0].sha256);
     evidence.write(&render_path)?;
     stage.rendering = Some(EvidenceFile::capture(&render_path)?);
-    assert!(matches!(
-        pages::record_stage(work, stage.stage, &write_stage(&stage)?, 0),
-        Err(PipelineError::Image { .. })
-    ));
+    assert!(
+        pages::record_stage(work, stage.stage, &write_stage(work, &stage)?, 0)
+            .is_err_and(|error| error.to_string().contains("invalid PNG"))
+    );
+    fs::write(&pngs[0], original)?;
     stage.reviewed_pages[0].clone_from(&actual_page.sha256);
     evidence.pages[0] = actual_page;
     evidence.write(&render_path)?;
     stage.rendering = Some(EvidenceFile::capture(&render_path)?);
-    pages::record_stage(work, stage.stage, &write_stage(&stage)?, 0)?;
+    pages::record_stage(work, stage.stage, &write_stage(work, &stage)?, 0)?;
     stage.stage = TranslationStage::FinalReviewDelivery;
-    pages::record_stage(work, stage.stage, &write_stage(&stage)?, 0)?;
+    pages::record_stage(work, stage.stage, &write_stage(work, &stage)?, 0)?;
     assert!(qa::qa_work_dir(work)?.ok());
     check_delivery_document(work, &docx)?;
     let copy = work.join("unreviewed.docx");

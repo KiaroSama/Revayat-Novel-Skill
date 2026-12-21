@@ -54,4 +54,4 @@ pub use segments::{
     SegmentRecord, base_of, coverage_problems, cut_points, index_of, owners, rejoin, segment_id,
     segments_by_owner, source_separators, split_text,
 };
-pub use transaction::{BookLock, load_book, replace_book, save_book, update_book};
+pub use transaction::{BookLock, atomic_write, load_book, replace_book, save_book, update_book};

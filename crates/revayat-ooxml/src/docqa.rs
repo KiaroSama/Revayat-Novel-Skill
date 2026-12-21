@@ -1,14 +1,16 @@
 use crate::{
     OoxmlError,
     fonts::{PERSIAN_FONT, validate_fonts},
-    media::resolve_drawing,
-    opc::{self, Package, R, Relationship, W, child, related, required, text_of},
-    reader::{body, measure, on},
+    illustration::IllustrationProfile,
+    lists::NativeNumbering,
+    media::MediaMetadataCache,
+    opc::{self, Package, R, Relationship, RunStyles, W, child, related, required, text_of},
+    profile::{FONT_PROFILE_PART, FontProfile, licensed_family},
+    reader::{body, on},
     render::bookmark,
-    table::row_offsets,
 };
 use revayat_core::{
-    Block, BookDocument, NotePlacement, Report, Severity, TableRow, TextRun, check_bidi_isolation,
+    Block, BookDocument, NotePlacement, Report, Severity, TextRun, check_bidi_isolation,
     has_persian, isolate_persian_line,
 };
 use roxmltree::Node;
@@ -17,9 +19,39 @@ use std::{
     path::Path,
 };
 
+mod compare;
+use compare::{RunComparison, compare_table_rows, compare_text_blocks, compare_title};
+
 pub fn check_docx(path: &Path, book: Option<&BookDocument>) -> Result<Report, OoxmlError> {
+    check_docx_with_profile(path, book, None)
+}
+
+pub fn check_docx_with_profile(
+    path: &Path,
+    book: Option<&BookDocument>,
+    profile: Option<&FontProfile>,
+) -> Result<Report, OoxmlError> {
+    check_docx_with_profiles(path, book, profile, None)
+}
+
+pub fn check_docx_with_profiles(
+    path: &Path,
+    book: Option<&BookDocument>,
+    profile: Option<&FontProfile>,
+    illustrations: Option<&IllustrationProfile>,
+) -> Result<Report, OoxmlError> {
     if let Some(book) = book {
         book.validate()?;
+    }
+    if let Some(profile) = profile {
+        profile.validate(
+            book.ok_or_else(|| OoxmlError::Unsupported("font profile QA requires Book IR".into()))?,
+        )?;
+    }
+    if let Some(illustrations) = illustrations {
+        illustrations.validate_revision(book.ok_or_else(|| {
+            OoxmlError::Unsupported("illustration profile QA requires Book IR".into())
+        })?)?;
     }
     let mut package = Package::open(path)?;
     let main = package.main_part()?;
@@ -42,17 +74,75 @@ pub fn check_docx(path: &Path, book: Option<&BookDocument>) -> Result<Report, Oo
     let doc = opc::parse(&xml, &main)?;
     let body = body(doc.root_element())?;
     let rels = package.relationships(&main)?;
+    let numbering_xml = if book.is_some() {
+        NativeNumbering::xml(&mut package, &rels)?
+    } else {
+        None
+    };
+    let numbering = numbering_xml
+        .as_deref()
+        .map(|xml| opc::parse(xml, "numbering part"))
+        .transpose()?;
+    let mut lists = NativeNumbering::new(numbering.as_ref().map(|doc| doc.root_element()))?;
+    let styles_part = related(&rels, "styles")?;
+    let styles_xml = styles_part.map(|part| package.xml(part)).transpose()?;
+    let styles_doc = styles_xml
+        .as_deref()
+        .zip(styles_part)
+        .map(|(xml, part)| opc::parse(xml, part))
+        .transpose()?;
+    let styles_root = styles_doc.as_ref().map(|doc| doc.root_element());
+    let styles = RunStyles::new(styles_root)?;
     let mut report = Report::default();
+    match (profile, package.contains(FONT_PROFILE_PART)) {
+        (None, true) => problem(
+            &mut report,
+            "font-profile-required",
+            &main,
+            "check this edition against the independently approved font profile",
+        ),
+        (Some(profile), stamped) => {
+            let related = rels.values().any(|rel| {
+                !rel.external
+                    && rel.target == FONT_PROFILE_PART
+                    && rel.kind == format!("{R}/customXml")
+            });
+            if !stamped || !related || package.xml(FONT_PROFILE_PART)? != profile.stamp() {
+                problem(
+                    &mut report,
+                    "font-profile-stamp",
+                    &main,
+                    "DOCX profile identity differs from the approved font profile",
+                );
+            }
+        }
+        (None, false) => {}
+    }
+    crate::illustration::check_package(&mut package, &rels, &main, illustrations, &mut report)?;
     let mut seen_images = Vec::new();
-    verify_layout(body, &mut report, &main);
-    check_styles(&mut package, &rels, &mut report)?;
+    let mut media_cache = MediaMetadataCache::default();
+    verify_layout(body, &mut report, &main, profile.is_some());
+    check_styles(
+        &mut package,
+        &rels,
+        styles_part.zip(styles_root),
+        profile.is_some(),
+        &mut report,
+    )?;
     let bookmarks: BTreeSet<&str> = body
         .descendants()
         .filter(|n| n.has_tag_name((W, "bookmarkStart")))
         .filter_map(|n| n.attribute((W, "name")))
         .collect();
     verify_links(body, &rels, &bookmarks, &mut report);
-    inspect_media(&mut package, &rels, &types, body, &mut seen_images)?;
+    inspect_media(
+        &mut media_cache,
+        &mut package,
+        &rels,
+        &types,
+        body,
+        &mut seen_images,
+    )?;
     let refs = body
         .descendants()
         .filter_map(|node| Some((opc::note_placement(node)?, node.attribute((W, "id"))?)));
@@ -75,9 +165,16 @@ pub fn check_docx(path: &Path, book: Option<&BookDocument>) -> Result<Report, Oo
         let mut ordered: Vec<_> = bodies.iter().collect();
         ordered.sort_by_key(|(id, _)| id.parse::<i64>().ok());
         for (_, &n) in ordered {
-            verify_layout(n, &mut report, part);
+            verify_layout(n, &mut report, part, profile.is_some());
             verify_links(n, &note_rels, &bookmarks, &mut report);
-            inspect_media(&mut package, &note_rels, &types, n, &mut seen_images)?;
+            inspect_media(
+                &mut media_cache,
+                &mut package,
+                &note_rels,
+                &types,
+                n,
+                &mut seen_images,
+            )?;
             if n.descendants()
                 .any(|child| opc::note_placement(child).is_some())
             {
@@ -97,7 +194,18 @@ pub fn check_docx(path: &Path, book: Option<&BookDocument>) -> Result<Report, Oo
                 .filter(|(_, note)| note.placement == placement)
             {
                 if let Some(node) = bodies.get((index + 1).to_string().as_str()) {
-                    compare_text_blocks(*node, note.blocks.iter(), &mut report, &note.id);
+                    compare_text_blocks(
+                        *node,
+                        note.blocks.iter(),
+                        &mut report,
+                        &note.id,
+                        &mut lists,
+                        RunComparison {
+                            styles: &styles,
+                            rels: &note_rels,
+                            profile,
+                        },
+                    );
                     compare_table_rows(*node, note.blocks.iter(), &mut report, &note.id)?;
                 }
             }
@@ -150,7 +258,7 @@ pub fn check_docx(path: &Path, book: Option<&BookDocument>) -> Result<Report, Oo
         {
             let xml = package.xml(&rel.target)?;
             let doc = opc::parse(&xml, &rel.target)?;
-            verify_layout(doc.root_element(), &mut report, &rel.target);
+            verify_layout(doc.root_element(), &mut report, &rel.target, false);
             verify_links(
                 doc.root_element(),
                 &package.relationships(&rel.target)?,
@@ -160,11 +268,52 @@ pub fn check_docx(path: &Path, book: Option<&BookDocument>) -> Result<Report, Oo
         }
     }
     if let Some(book) = book {
+        if let Some(toc) = body
+            .children()
+            .find(|&node| paragraph_style(node) == Some("RevayatTOC"))
+        {
+            let contents = crate::writer::navigation::contents(book)?;
+            if contents.has_navigation_only_titles {
+                let expected = contents.entries.iter().map(|(anchor, title)| {
+                    (
+                        Some(anchor.as_str()),
+                        crate::writer::navigation::title_key(title),
+                    )
+                });
+                let actual = toc
+                    .descendants()
+                    .filter(|node| node.has_tag_name((W, "hyperlink")))
+                    .map(|node| {
+                        (
+                            node.attribute((W, "anchor")),
+                            crate::writer::navigation::title_key(&text_of(node)),
+                        )
+                    });
+                if actual.ne(expected)
+                    || toc
+                        .descendants()
+                        .any(|node| node.has_tag_name((W, "fldChar")))
+                {
+                    problem(
+                        &mut report,
+                        "publication-navigation",
+                        &main,
+                        "table of contents differs from the authored navigation and visible headings",
+                    );
+                }
+            }
+        }
         compare_text_blocks(
             body,
             book.chapters.iter().flat_map(|chapter| &chapter.blocks),
             &mut report,
             &main,
+            &mut lists,
+            RunComparison {
+                styles: &styles,
+                rels: &rels,
+                profile,
+            },
         );
         compare_table_rows(
             body,
@@ -175,15 +324,26 @@ pub fn check_docx(path: &Path, book: Option<&BookDocument>) -> Result<Report, Oo
         let titles: Vec<_> = body
             .children()
             .filter(|&node| paragraph_style(node) == Some("RevayatBookTitle"))
-            .map(text_of)
             .collect();
+        for &node in &titles {
+            compare_title(
+                node,
+                &book.title,
+                RunComparison {
+                    styles: &styles,
+                    rels: &rels,
+                    profile,
+                },
+                &mut report,
+            )?;
+        }
         let title = (!book.title.trim().is_empty()).then(|| {
             rendered_text(&[TextRun {
                 text: book.title.clone(),
                 ..Default::default()
             }])
         });
-        if titles.iter().ne(title.iter()) {
+        if titles.into_iter().map(text_of).ne(title) {
             problem(
                 &mut report,
                 "publication-text",
@@ -208,7 +368,7 @@ pub fn check_docx(path: &Path, book: Option<&BookDocument>) -> Result<Report, Oo
             );
         }
         compare_note_anchors(book, body, &mut report);
-        compare_media(book, &seen_images, &mut report);
+        compare_media(book, illustrations, &seen_images, &mut report);
     }
     report.count("footnotes", defined.len());
     report.count(
@@ -225,10 +385,12 @@ pub fn check_docx(path: &Path, book: Option<&BookDocument>) -> Result<Report, Oo
 fn check_styles(
     pkg: &mut Package,
     rels: &BTreeMap<String, Relationship>,
+    styles: Option<(&str, Node<'_, '_>)>,
+    profiled: bool,
     report: &mut Report,
 ) -> Result<(), OoxmlError> {
     if let Some(font) = related(rels, "fontTable")? {
-        if let Err(e) = validate_fonts(pkg, font) {
+        if let Err(e) = validate_fonts(pkg, font, profiled) {
             problem(report, "font-embedding", font, e.to_string());
         }
     } else {
@@ -239,10 +401,8 @@ fn check_styles(
             "missing font table relationship",
         );
     }
-    if let Some(styles) = related(rels, "styles")? {
-        let xml = pkg.xml(styles)?;
-        let doc = opc::parse(&xml, styles)?;
-        let fonts = child(doc.root_element(), W, "docDefaults")
+    if let Some((styles, root)) = styles {
+        let fonts = child(root, W, "docDefaults")
             .and_then(|n| child(n, W, "rPrDefault"))
             .and_then(|n| child(n, W, "rPr"))
             .and_then(|n| child(n, W, "rFonts"));
@@ -278,7 +438,7 @@ fn rel_owner(part: &str) -> Option<String> {
     Some(format!("{path}/{base}"))
 }
 
-fn verify_layout(root: Node<'_, '_>, report: &mut Report, part: &str) {
+fn verify_layout(root: Node<'_, '_>, report: &mut Report, part: &str, profiled: bool) {
     for n in root.descendants().filter(Node::is_element) {
         if n.has_tag_name((W, "tc"))
             && !n
@@ -311,11 +471,10 @@ fn verify_layout(root: Node<'_, '_>, report: &mut Report, part: &str) {
                 if !properties.and_then(|n| child(n, W, "bidi")).is_some_and(on) {
                     problem(report, "no-rtl", part, "Persian paragraph lacks bidi");
                 }
-                if properties
+                let alignment = properties
                     .and_then(|n| child(n, W, "jc"))
-                    .and_then(|n| n.attribute((W, "val")))
-                    != Some("start")
-                {
+                    .and_then(|n| n.attribute((W, "val")));
+                if alignment != Some("start") && !(profiled && alignment == Some("center")) {
                     problem(
                         report,
                         "rtl-alignment",
@@ -333,11 +492,10 @@ fn verify_layout(root: Node<'_, '_>, report: &mut Report, part: &str) {
             if !props.and_then(|p| child(p, W, "rtl")).is_some_and(on) {
                 problem(report, "no-rtl-run", part, "Persian run lacks rtl");
             }
-            if props
+            let family = props
                 .and_then(|p| child(p, W, "rFonts"))
-                .and_then(|f| f.attribute((W, "cs")))
-                != Some(PERSIAN_FONT)
-            {
+                .and_then(|f| f.attribute((W, "cs")));
+            if family != Some(PERSIAN_FONT) && !(profiled && family.is_some_and(licensed_family)) {
                 problem(
                     report,
                     "font-run",
@@ -378,201 +536,6 @@ pub(crate) fn rendered_text(runs: &[TextRun]) -> String {
         .join("\n")
 }
 
-fn compare_text_blocks<'a>(
-    root: Node<'_, '_>,
-    blocks: impl Iterator<Item = &'a Block>,
-    report: &mut Report,
-    part: &str,
-) {
-    #[derive(PartialEq, Eq)]
-    struct PublishedParagraph {
-        anchor: String,
-        text: String,
-        style: Option<String>,
-        caption: Option<String>,
-    }
-    fn expected_block(block: &Block, expected: &mut Vec<PublishedParagraph>) {
-        let (text, style, caption) = match block {
-            Block::Heading { runs, level, .. } => {
-                (rendered_text(runs), Some(format!("Heading{level}")), None)
-            }
-            Block::Paragraph { runs, style, .. } => (rendered_text(runs), style.clone(), None),
-            Block::Image { caption, .. } => (
-                String::new(),
-                None,
-                (!caption.is_empty()).then(|| rendered_text(caption)),
-            ),
-            Block::PageBreak { .. } => ("\n".into(), None, None),
-            Block::SceneBreak { .. } => ("***".into(), Some("RevayatSceneBreak".into()), None),
-            Block::Table { rows, .. } => {
-                for block in rows
-                    .iter()
-                    .flat_map(|row| &row.cells)
-                    .flat_map(|cell| &cell.blocks)
-                {
-                    expected_block(block, expected);
-                }
-                return;
-            }
-        };
-        expected.push(PublishedParagraph {
-            anchor: bookmark(block.id()),
-            text,
-            style,
-            caption,
-        });
-    }
-    let mut expected = Vec::new();
-    for block in blocks {
-        expected_block(block, &mut expected);
-    }
-    for p in root
-        .descendants()
-        .filter(|node| node.has_tag_name((W, "p")))
-    {
-        if child(p, W, "bookmarkStart").is_some() || text_of(p).is_empty() {
-            continue;
-        }
-        let style = paragraph_style(p);
-        let generated_caption = style == Some("Caption")
-            && p.prev_sibling_element().is_some_and(|image| {
-                child(image, W, "bookmarkStart").is_some()
-                    && image
-                        .descendants()
-                        .any(|node| node.has_tag_name((W, "drawing")))
-            });
-        if !generated_caption && !matches!(style, Some("RevayatTOC" | "RevayatBookTitle")) {
-            problem(
-                report,
-                "publication-text",
-                part,
-                "unexpected text outside a published block",
-            );
-        }
-    }
-    let actual: Vec<_> = root
-        .descendants()
-        .filter(|n| n.has_tag_name((W, "p")))
-        .filter_map(|p| {
-            let name = child(p, W, "bookmarkStart")?.attribute((W, "name"))?;
-            let caption = p
-                .next_sibling_element()
-                .filter(|&node| {
-                    paragraph_style(node) == Some("Caption")
-                        && child(node, W, "bookmarkStart").is_none()
-                })
-                .map(text_of);
-            if paragraph_style(p) == Some("RevayatSectionPage")
-                && crate::sections::section_node(p).is_some()
-                && text_of(p).is_empty()
-            {
-                return Some(PublishedParagraph {
-                    anchor: name.to_owned(),
-                    text: "\n".into(),
-                    style: None,
-                    caption: None,
-                });
-            }
-            Some(PublishedParagraph {
-                anchor: name.to_owned(),
-                text: text_of(p),
-                style: paragraph_style(p).map(str::to_owned),
-                caption,
-            })
-        })
-        .collect();
-    if let Some((expected, actual)) = expected
-        .iter()
-        .zip(&actual)
-        .find(|(expected, actual)| expected != actual)
-    {
-        let detail = if expected.anchor == actual.anchor {
-            "published text, controls, or paragraph style differ from Book IR"
-        } else {
-            "published block order differs from Book IR"
-        };
-        problem(report, "publication-text", &expected.anchor, detail);
-    } else if expected.len() != actual.len() {
-        problem(
-            report,
-            "publication-text",
-            part,
-            "published block count differs from Book IR",
-        );
-    }
-}
-
-fn compare_table_rows<'a>(
-    root: Node<'_, '_>,
-    blocks: impl Iterator<Item = &'a Block>,
-    report: &mut Report,
-    part: &str,
-) -> Result<(), OoxmlError> {
-    fn tables<'a>(blocks: impl Iterator<Item = &'a Block>, out: &mut Vec<&'a [TableRow]>) {
-        for block in blocks {
-            if let Block::Table { rows, .. } = block {
-                out.push(rows);
-                for cell in rows.iter().flat_map(|row| &row.cells) {
-                    tables(cell.blocks.iter(), out);
-                }
-            }
-        }
-    }
-    let mut expected = Vec::new();
-    tables(blocks, &mut expected);
-    let actual: Vec<_> = root
-        .descendants()
-        .filter(|n| n.has_tag_name((W, "tbl")))
-        .collect();
-    let mut changed = expected.len() != actual.len();
-    for (expected, actual) in expected.into_iter().zip(actual) {
-        let rows: Vec<_> = actual
-            .children()
-            .filter(|n| n.has_tag_name((W, "tr")))
-            .collect();
-        changed |= expected.len() != rows.len();
-        for (expected, actual) in expected.iter().zip(rows) {
-            let offsets = row_offsets(actual)?;
-            let header = child(actual, W, "trPr")
-                .and_then(|p| child(p, W, "tblHeader"))
-                .is_some_and(on);
-            let spans = actual
-                .children()
-                .filter(|n| n.has_tag_name((W, "tc")))
-                .filter_map(|cell| {
-                    let properties = child(cell, W, "tcPr");
-                    if properties
-                        .and_then(|p| child(p, W, "vMerge"))
-                        .is_some_and(|merge| merge.attribute((W, "val")) != Some("restart"))
-                    {
-                        return None;
-                    }
-                    Some(
-                        properties
-                            .and_then(|p| child(p, W, "gridSpan"))
-                            .map_or(Ok(1), |span| measure(span, "val")),
-                    )
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            changed |= offsets != (expected.grid_before, expected.grid_after)
-                || header != expected.header
-                || spans.into_iter().ne(expected
-                    .cells
-                    .iter()
-                    .map(|cell| cell.grid_span.unwrap_or(1)));
-        }
-    }
-    if changed {
-        problem(
-            report,
-            "table-structure",
-            part,
-            "published table rows, offsets, or spans differ from Book IR",
-        );
-    }
-    Ok(())
-}
-
 fn verify_links(
     root: Node<'_, '_>,
     rels: &BTreeMap<String, Relationship>,
@@ -611,30 +574,44 @@ fn verify_links(
     }
 }
 
-type ImageSignature = (Option<String>, String, u32, u32, u64, u64);
+struct ImageSignature {
+    anchor: Option<String>,
+    digest: String,
+    pixels: [u32; 2],
+    geometry: [u64; 2],
+    description: Option<String>,
+    inline_geometry: bool,
+}
 fn inspect_media(
+    cache: &mut MediaMetadataCache,
     pkg: &mut Package,
     rels: &BTreeMap<String, Relationship>,
     types: &BTreeMap<String, String>,
     root: Node<'_, '_>,
     out: &mut Vec<ImageSignature>,
 ) -> Result<(), OoxmlError> {
-    for m in resolve_drawing(pkg, rels, types, root)? {
-        out.push((
-            m.anchor,
-            m.sha256,
-            m.width_px,
-            m.height_px,
-            m.width_emu,
-            m.height_emu,
-        ));
+    for m in cache.resolve(pkg, rels, types, root)? {
+        out.push(ImageSignature {
+            anchor: m.anchor,
+            digest: m.sha256,
+            pixels: [m.width_px, m.height_px],
+            geometry: [m.width_emu, m.height_emu],
+            description: m.description,
+            inline_geometry: m.inline_geometry,
+        });
     }
     Ok(())
 }
-fn compare_media(book: &BookDocument, seen: &[ImageSignature], report: &mut Report) {
+fn compare_media(
+    book: &BookDocument,
+    illustrations: Option<&IllustrationProfile>,
+    seen: &[ImageSignature],
+    report: &mut Report,
+) {
     fn collect(
         blocks: &[Block],
         assets: &BTreeMap<&str, &revayat_core::AssetRecord>,
+        illustrations: Option<&IllustrationProfile>,
         out: &mut Vec<ImageSignature>,
     ) {
         for block in blocks {
@@ -647,19 +624,23 @@ fn compare_media(book: &BookDocument, seen: &[ImageSignature], report: &mut Repo
                     ..
                 } => {
                     if let Some(asset) = assets.get(asset_id.as_str()) {
-                        out.push((
-                            Some(bookmark(id)),
-                            asset.sha256.clone(),
-                            asset.width_px,
-                            asset.height_px,
-                            *width_emu,
-                            *height_emu,
-                        ));
+                        let illustration =
+                            illustrations.and_then(|profile| profile.entries.get(id));
+                        out.push(ImageSignature {
+                            anchor: Some(bookmark(id)),
+                            digest: illustration
+                                .map_or(&asset.sha256, |entry| &entry.sha256)
+                                .clone(),
+                            pixels: [asset.width_px, asset.height_px],
+                            geometry: [*width_emu, *height_emu],
+                            description: illustration.map(|entry| entry.description.clone()),
+                            inline_geometry: illustration.is_some(),
+                        });
                     }
                 }
                 Block::Table { rows, .. } => {
                     for cell in rows.iter().flat_map(|r| &r.cells) {
-                        collect(&cell.blocks, assets, out);
+                        collect(&cell.blocks, assets, illustrations, out);
                     }
                 }
                 _ => {}
@@ -669,7 +650,7 @@ fn compare_media(book: &BookDocument, seen: &[ImageSignature], report: &mut Repo
     let assets = book.assets.iter().map(|a| (a.id.as_str(), a)).collect();
     let mut expected = Vec::new();
     for chapter in &book.chapters {
-        collect(&chapter.blocks, &assets, &mut expected);
+        collect(&chapter.blocks, &assets, illustrations, &mut expected);
     }
     for placement in opc::NOTE_PLACEMENTS {
         for note in book
@@ -677,10 +658,19 @@ fn compare_media(book: &BookDocument, seen: &[ImageSignature], report: &mut Repo
             .iter()
             .filter(|note| note.placement == placement)
         {
-            collect(&note.blocks, &assets, &mut expected);
+            collect(&note.blocks, &assets, illustrations, &mut expected);
         }
     }
-    if seen != expected {
+    if seen.len() != expected.len()
+        || seen.iter().zip(expected).any(|(actual, expected)| {
+            actual.anchor != expected.anchor
+                || actual.digest != expected.digest
+                || actual.pixels != expected.pixels
+                || actual.geometry != expected.geometry
+                || (expected.inline_geometry
+                    && (!actual.inline_geometry || actual.description != expected.description))
+        })
+    {
         problem(
             report,
             "image-integrity",

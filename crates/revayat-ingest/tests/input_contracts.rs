@@ -206,6 +206,134 @@ fn html_intake_keeps_distinct_file_provenance_and_stable_images() -> TestResult 
 }
 
 #[test]
+fn local_links_case() -> TestResult {
+    let tmp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    let dir = tmp.path();
+    fs::create_dir(dir.join("one"))?;
+    fs::create_dir(dir.join("two"))?;
+    let one = dir.join("one/chapter.html");
+    let two = dir.join("two/chapter.html");
+    fs::write(
+        &one,
+        "<article><p id='here'>Start <a href='../two/chapter.html#caf%C3%A9'>Next</a> <a href='chapter.html#here'>Here</a>.</p></article>",
+    )?;
+    fs::write(
+        &two,
+        "<article><h1 id='café'>Destination</h1><p>Second chapter.</p></article>",
+    )?;
+    let book = import_html_files(&[one.clone(), two.clone()], &dir.join("assets"))?;
+    let first = &book.chapters[0].blocks[0];
+    let second = &book.chapters[1].blocks[0];
+    let links: Vec<_> = first
+        .runs()
+        .iter()
+        .filter_map(|run| run.hyperlink.clone())
+        .collect();
+    assert_eq!(
+        links,
+        [format!("#{}", second.id()), format!("#{}", first.id())]
+    );
+    fs::write(dir.join("outside.html"), "<p>Outside the selected set</p>")?;
+    for destination in ["../outside.html", "../two/chapter.html#gone"] {
+        fs::write(
+            &one,
+            format!("<p><a href='{destination}'>Unresolved</a></p>"),
+        )?;
+        assert!(import_html_files(&[one.clone(), two.clone()], &dir.join("assets")).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn local_links_control() -> TestResult {
+    let tmp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    let chapter = tmp.path().join("chapter.html");
+    fs::write(
+        &chapter,
+        "<p id='here'><a href='https://example.org/a'>External</a> <a href='#here'>Here</a></p>",
+    )?;
+    let book = import_html_files(&[chapter], &tmp.path().join("assets"))?;
+    let block = &book.chapters[0].blocks[0];
+    let links: Vec<_> = block
+        .runs()
+        .iter()
+        .filter_map(|run| run.hyperlink.clone())
+        .collect();
+    assert_eq!(
+        links,
+        ["https://example.org/a".into(), format!("#{}", block.id())]
+    );
+    Ok(())
+}
+
+#[test]
+fn html_image_size_case() -> TestResult {
+    let tmp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    let dir = tmp.path();
+    let source = dir.join("image.png");
+    RgbImage::from_pixel(4, 2, Rgb([15, 58, 120])).save(&source)?;
+    let html = dir.join("chapter.html");
+    fs::write(
+        &html,
+        "<article><img src='image.png' width='40'><img src='image.png' width='80px'><img src='image.png' height='15'><img src='image.png' width='9' height='8'></article>",
+    )?;
+    let assets = dir.join("assets");
+    let book = import_html_files(&[html], &assets)?;
+    assert_eq!(book.assets.len(), 1);
+    let image = &book.assets[0];
+    assert_eq!((image.width_px, image.height_px), (4, 2));
+    assert_eq!(fs::read(assets.join(&image.rel_path))?, fs::read(&source)?);
+    let placement: Vec<_> = book.chapters[0]
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            Block::Image {
+                asset_id,
+                width_emu,
+                height_emu,
+                ..
+            } if asset_id == &image.id => Some((*width_emu, *height_emu)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        placement,
+        [(40, 20), (80, 40), (30, 15), (9, 8)].map(|(w, h)| (w * 9525, h * 9525))
+    );
+    Ok(())
+}
+
+#[test]
+fn html_image_size_control() -> TestResult {
+    let tmp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    let dir = tmp.path();
+    RgbImage::from_pixel(4, 2, Rgb([15, 58, 120])).save(dir.join("image.png"))?;
+    let html = dir.join("chapter.html");
+    let assets = dir.join("assets");
+    fs::write(&html, "<p><img src='image.png'></p>")?;
+    let book = import_html_files(std::slice::from_ref(&html), &assets)?;
+    assert!(matches!(
+        &book.chapters[0].blocks[0],
+        Block::Image {
+            width_emu: 38_100,
+            height_emu: 19_050,
+            ..
+        }
+    ));
+    for invalid in ["0", "-1", "2em", "50%", "999999999999", ""] {
+        fs::write(
+            &html,
+            format!("<p><img src='image.png' width='{invalid}'></p>"),
+        )?;
+        assert!(
+            import_html_files(std::slice::from_ref(&html), &assets).is_err(),
+            "{invalid}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn html_semantic_edges_refuse_unsupported_nesting_and_links() -> TestResult {
     for html in [
         "<article><p><a role='doc-noteref' href='#outer'></a></p><aside id='outer' role='doc-footnote'><p><a role='doc-noteref' href='#inner'></a></p></aside><aside id='inner' role='doc-footnote'><p>Note</p></aside></article>",
@@ -225,6 +353,36 @@ fn html_semantic_edges_refuse_unsupported_nesting_and_links() -> TestResult {
     assert!(
         matches!(&doc.blocks[0], Block::Paragraph { style: Some(style), .. } if style == "Caption")
     );
+    Ok(())
+}
+
+#[test]
+fn literal_content_case() {
+    for source in [
+        "<pre>Example <img src='sample.png'></pre>",
+        "<p><code>Example <a role='doc-noteref' href='#n1'>1</a></code></p><aside role='doc-footnote' id='n1'>Note</aside>",
+        "<p><code>Example <picture><source srcset='sample.png'><img src='sample.png'></picture></code></p>",
+    ] {
+        let result = parse_html_chapter(source, None, None);
+        assert!(
+            matches!(result, Err(error) if error.to_string().contains("in literal")),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn literal_content_control() -> TestResult {
+    for source in [
+        "<pre>A  <span class='hl'>B</span><br>C</pre>",
+        "<p><code>A  <strong>B</strong><br>C</code></p>",
+    ] {
+        let doc = parse_html_chapter(source, None, None)?;
+        let runs = doc.blocks[0].runs();
+        assert_eq!(runs.len(), 1);
+        assert!(runs[0].verbatim);
+        assert_eq!(runs[0].text, "A  B\nC");
+    }
     Ok(())
 }
 
@@ -287,6 +445,23 @@ fn epub_validates_xml_encodings_note_targets_and_missing_members() -> TestResult
 }
 
 fn raster_pdf(path: &Path) -> TestResult {
+    let full = scan_tile(180, 90, 0, 0);
+    raster_pdf_pages(path, &[full.clone(), full])
+}
+
+fn scan_tile(w: i32, h: i32, x: i32, y: i32) -> Vec<Operation> {
+    vec![
+        Operation::new("q", vec![]),
+        Operation::new(
+            "cm",
+            vec![w.into(), 0.into(), 0.into(), h.into(), x.into(), y.into()],
+        ),
+        Operation::new("Do", vec!["Scan".into()]),
+        Operation::new("Q", vec![]),
+    ]
+}
+
+fn raster_pdf_pages(path: &Path, content: &[Vec<Operation>]) -> TestResult {
     let mut document = Document::with_version("1.5");
     let pages = document.new_object_id();
     let rgb = document.add_object(Stream::new(
@@ -296,38 +471,28 @@ fn raster_pdf(path: &Path) -> TestResult {
         },
         vec![255, 0, 0, 0, 0, 255],
     ));
-    let operations = Content {
-        operations: vec![
-            Operation::new("q", vec![]),
-            Operation::new(
-                "cm",
-                vec![
-                    180.into(),
-                    0.into(),
-                    0.into(),
-                    90.into(),
-                    0.into(),
-                    0.into(),
-                ],
-            ),
-            Operation::new("Do", vec!["Scan".into()]),
-            Operation::new("Q", vec![]),
-        ],
+    let font = document.add_object(
+        dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica" },
+    );
+    let mut records = Vec::new();
+    for operations in content {
+        let data = document.add_object(Stream::new(
+            dictionary! {},
+            Content {
+                operations: operations.clone(),
+            }
+            .encode()?,
+        ));
+        records.push(Object::Reference(document.add_object(
+            dictionary! { "Type" => "Page", "Parent" => pages, "Contents" => data },
+        )));
     }
-    .encode()?;
-    let records: Vec<_> = (0..2)
-        .map(|_| {
-            let data = document.add_object(Stream::new(dictionary! {}, operations.clone()));
-            Object::Reference(document.add_object(
-                dictionary! { "Type" => "Page", "Parent" => pages, "Contents" => data },
-            ))
-        })
-        .collect();
+    let count = records.len() as i64;
     document.objects.insert(
         pages,
         dictionary! {
-            "Type" => "Pages", "Kids" => records, "Count" => 2,
-            "Resources" => dictionary! { "XObject" => dictionary! { "Scan" => rgb } },
+            "Type" => "Pages", "Kids" => records, "Count" => count,
+            "Resources" => dictionary! { "XObject" => dictionary! { "Scan" => rgb }, "Font" => dictionary! { "F1" => font } },
             "MediaBox" => vec![0.into(), 0.into(), 180.into(), 90.into()],
         }
         .into(),
@@ -338,6 +503,59 @@ fn raster_pdf(path: &Path) -> TestResult {
     document.trailer.set("Root", root);
     document.trailer.set("Info", info);
     document.save(path)?;
+    Ok(())
+}
+
+#[test]
+fn tiled_scans_case() -> TestResult {
+    let tmp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    let path = tmp.path().join("tiled.pdf");
+    let tiles = [(0, 0), (90, 0), (0, 45), (90, 45)]
+        .into_iter()
+        .flat_map(|(x, y)| scan_tile(90, 45, x, y))
+        .collect();
+    raster_pdf_pages(&path, &[tiles])?;
+    assert_eq!(inspect_pdf(&path)?.scanned_pages, [1]);
+    let native = revayat_ingest::native_scan_rasters(
+        &path,
+        &BTreeSet::from([1]),
+        &tmp.path().join("native"),
+    )?;
+    assert!(native.is_empty());
+    Ok(())
+}
+
+#[test]
+fn tiled_scans_control() -> TestResult {
+    let tmp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    let path = tmp.path().join("mixed.pdf");
+    let duplicate = (0..4).flat_map(|_| scan_tile(90, 45, 0, 0)).collect();
+    let text = vec![
+        Operation::new("BT", vec![]),
+        Operation::new("Tf", vec!["F1".into(), 12.into()]),
+        Operation::new("Td", vec![12.into(), 40.into()]),
+        Operation::new(
+            "Tj",
+            vec![Object::string_literal("A born-digital paragraph.")],
+        ),
+        Operation::new("ET", vec![]),
+    ];
+    raster_pdf_pages(
+        &path,
+        &[
+            duplicate,
+            scan_tile(15, 15, 0, 0),
+            text,
+            scan_tile(180, 90, 0, 0),
+        ],
+    )?;
+    assert_eq!(inspect_pdf(&path)?.scanned_pages, [4]);
+    let native = revayat_ingest::native_scan_rasters(
+        &path,
+        &BTreeSet::from([4]),
+        &tmp.path().join("native"),
+    )?;
+    assert_eq!(native.keys().copied().collect::<Vec<_>>(), [4]);
     Ok(())
 }
 

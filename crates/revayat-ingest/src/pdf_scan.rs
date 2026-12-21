@@ -15,6 +15,7 @@ pub fn native_scan_rasters(
         dir: out,
         records: BTreeMap::new(),
         seen: HashMap::new(),
+        derivations: None,
     };
     for number in selection {
         let page = number

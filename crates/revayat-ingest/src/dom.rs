@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 
-use revayat_core::{Block, ListLabel, ListStyle, TableCell, TableRow, TextRun};
+use revayat_core::{Block, ListLabel, ListStyle, NotePlacement, TableCell, TableRow, TextRun};
 use scraper::{ElementRef, Node};
 
 use crate::{IngestError, assets::paragraph};
@@ -30,7 +30,17 @@ pub(crate) fn has_role(element: ElementRef<'_>, roles: &[&str]) -> bool {
 }
 
 pub(crate) fn is_note(element: ElementRef<'_>) -> bool {
-    has_role(element, &["footnote", "endnote", "rearnote"])
+    note_placement(element).is_some()
+}
+
+pub(crate) fn note_placement(element: ElementRef<'_>) -> Option<NotePlacement> {
+    if has_role(element, &["endnote", "rearnote"]) {
+        Some(NotePlacement::Endnote)
+    } else if has_role(element, &["footnote"]) {
+        Some(NotePlacement::Footnote)
+    } else {
+        None
+    }
 }
 
 pub(crate) fn is_note_ref(element: ElementRef<'_>) -> bool {
@@ -98,6 +108,59 @@ fn unsupported(name: &str) -> bool {
     )
 }
 
+fn image_dimension(element: ElementRef<'_>, attr: &str) -> Result<Option<u64>, IngestError> {
+    let Some(value) = element.attr(attr).map(str::trim) else {
+        return Ok(None);
+    };
+    let value = value.strip_suffix("px").unwrap_or(value);
+    let pixels = value
+        .parse::<u64>()
+        .ok()
+        .filter(|pixels| (1..=16_384).contains(pixels));
+    pixels.map(Some).ok_or_else(|| {
+        crate::error::invalid(
+            "HTML image size",
+            format!("{attr} must be a positive integer pixel size up to 16384"),
+        )
+    })
+}
+
+fn place_image(element: ElementRef<'_>, image: &mut Block) -> Result<(), IngestError> {
+    const EMU_PER_PX: u64 = 9_525;
+    let Block::Image {
+        width_emu,
+        height_emu,
+        ..
+    } = image
+    else {
+        return Ok(());
+    };
+    let (width, height) = (
+        image_dimension(element, "width")?,
+        image_dimension(element, "height")?,
+    );
+    let (w, h) = match (width, height) {
+        (None, None) => return Ok(()),
+        (Some(w), Some(h)) => (w * EMU_PER_PX, h * EMU_PER_PX),
+        (Some(w), None) => (
+            w * EMU_PER_PX,
+            (w * *height_emu).div_ceil(*width_emu / EMU_PER_PX),
+        ),
+        (None, Some(h)) => (
+            (h * *width_emu).div_ceil(*height_emu / EMU_PER_PX),
+            h * EMU_PER_PX,
+        ),
+    };
+    if w.max(h) > 16_384 * EMU_PER_PX {
+        return Err(crate::error::invalid(
+            "HTML image size",
+            "unbounded proportional placement",
+        ));
+    }
+    (*width_emu, *height_emu) = (w, h);
+    Ok(())
+}
+
 fn literal_text(element: ElementRef<'_>) -> Result<String, IngestError> {
     let mut text = String::new();
     for node in element.descendants().skip(1) {
@@ -105,7 +168,14 @@ fn literal_text(element: ElementRef<'_>) -> Result<String, IngestError> {
             text.push_str(value);
         } else if let Some(child) = ElementRef::wrap(node) {
             let name = html_name(child);
-            if unsupported(name) {
+            if unsupported(name)
+                || matches!(
+                    name,
+                    "img" | "picture" | "figure" | "table" | "ol" | "ul" | "dl"
+                )
+                || is_note(child)
+                || is_note_ref(child)
+            {
                 return Err(crate::error::invalid(
                     "HTML",
                     format!("unsupported {name} in literal"),
@@ -526,7 +596,8 @@ impl<F: FnMut(&str, &str, String) -> Result<Option<Block>, IngestError>> Dom<'_,
                     let alt = el.attr("alt").unwrap_or("");
                     if let Some(src) = el.attr("src").filter(|s| !s.trim().is_empty()) {
                         let id = self.id();
-                        if let Some(image) = (self.image)(src, alt, id)? {
+                        if let Some(mut image) = (self.image)(src, alt, id)? {
+                            place_image(el, &mut image)?;
                             self.flush(out, pending, level);
                             pending.mark(el);
                             self.anchors.attach(pending, image.id());

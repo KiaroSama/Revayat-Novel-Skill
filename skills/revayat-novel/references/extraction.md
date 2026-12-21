@@ -47,13 +47,27 @@ columns, pale artwork, overlapping text and images, or fragmented candidates.
 
 Retain the original assets byte for byte, with encoded format, SHA-256, pixel dimensions, and authored placement where available. A resized drawing may still refer to original image bytes. If the illustration is part of an entire scan rather than a separate image object, any crop is a derivative. Keep the source page intact and record the crop coordinates and source identity. Never label a crop, deskewed image, or cleaned scan as the original.
 
-If a watermark or poor scan interferes with recognition, follow [watermarks.md](watermarks.md) and use `revayat-novel clean-scan survey`, `revayat-novel clean-scan preview`, and `revayat-novel clean-scan run` on separate work copies. Compare the result and use a cleaned copy only for the role it was verified to serve.
+If a watermark or poor scan interferes with recognition, follow [watermarks.md](watermarks.md) and run `revayat-novel clean-scan survey`, `revayat-novel clean-scan preview`, and `revayat-novel clean-scan run` on a single page raster at a time. Keep the original PDF and compare the separate PNG results. A cleanup derivative provides no OCR coverage evidence. Compare the result and use a cleaned copy only for the role it was verified to serve.
 
 ## When extraction is incomplete
 
 Verify chapter boundaries, tables, columns, captions, and embedded text against the source before dispatching worksheets. If the source cannot be represented faithfully, keep the original, record the affected units, and obtain a faithful supported copy or transcribe uncertain content under review. Do not synthesize missing source text from context. A corrected or reimported source goes into a new work directory; it does not overwrite an existing translation.
 
 Use the PDF page route or the pageless chunk route described in [multi-agent-workflow.md](multi-agent-workflow.md). Keep the title, names, and specialist terms pending until Stage 1 checks their sources and locks the chosen forms.
+
+## Plain text and chapter directories
+
+Use `revayat-novel extract <chapter.txt> --out <work>` or pass a single
+`.md` file. The command reads UTF-8 paragraphs and preserves Markdown
+delimiters as literal text. Plain text defaults to `en`. Set
+`--source-lang ja` or another valid language tag when needed.
+The limit is 16 MiB per plain-text file. For a larger source, divide it at
+chapter boundaries and prepare a faithful HTML chapter set or EPUB.
+
+A directory import selects only `.html` and `.htm` files and sorts paths
+lexically. Use zero-padded filenames such as `01.html` and `02.html` to
+keep the desired reading order. For a collection of plain text chapters,
+prepare a faithful HTML chapter set or EPUB first.
 
 ## EPUB and DOCX
 

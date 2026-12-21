@@ -28,6 +28,157 @@ fn a_locked_full_name_and_its_alias_require_separate_renderings()
     Ok(())
 }
 
+fn work_glossary() -> glossary::Glossary {
+    let mut glossary = names();
+    let mut sam = glossary::make_entry(2, "Sam", "person", 5, []);
+    sam.target = "سام".into();
+    sam.locked = true;
+    let mut nora = glossary::make_entry(3, "Nora", "person", 5, []);
+    nora.target = "نورا".into();
+    nora.locked = true;
+    let missing = glossary::make_entry(4, "Darcy", "person", 9, []);
+    glossary.entries.extend([sam, nora, missing]);
+    glossary
+}
+
+#[test]
+fn glossary_work_case() -> Result<(), Box<dyn std::error::Error>> {
+    let glossary = work_glossary();
+    let prose =
+        glossary::prose_of("**Nora** met Lizzy, with `Sam` and https://example.test/Darcy.")?;
+    for (limit, expected) in [
+        (0, vec!["Elizabeth Bennet", "Nora"]),
+        (1, vec!["Elizabeth Bennet", "Nora"]),
+        (2, vec!["Elizabeth Bennet", "Nora", "Sam"]),
+        (4, vec!["Elizabeth Bennet", "Nora", "Sam"]),
+    ] {
+        let entries = glossary::entries_for_text(&glossary, &prose, limit);
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.source.as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+    for limit in [2, 3] {
+        let entries = glossary::entries_for_text(&glossary, "Nobody", limit);
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.source.as_str())
+                .collect::<Vec<_>>(),
+            if limit == 2 {
+                vec!["Sam"]
+            } else {
+                vec!["Sam", "Nora"]
+            }
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn glossary_work_control() -> Result<(), Box<dyn std::error::Error>> {
+    let glossary = work_glossary();
+    let block = Translation {
+        id: "b1",
+        source: "**Elizabeth Bennet** met Lizzy and Nora. `Sam`",
+        target: "الیزابت بنت و `لیزی` آمدند.",
+    };
+    let findings = glossary::check(&glossary, [block])?;
+    assert_eq!(
+        findings
+            .iter()
+            .map(|f| f.entry.as_str())
+            .collect::<Vec<_>>(),
+        ["g0001", "g0003"]
+    );
+    assert_eq!(findings[0].source_forms, ["Lizzy"]);
+    assert_eq!(findings[0].expected, "لیزی");
+    assert_eq!(findings[0].used, ["Elizabeth Bennet", "Lizzy"]);
+    assert_eq!(findings[1].source_forms, ["Nora"]);
+    assert_eq!(findings[1].accepted, ["نورا"]);
+    let owed = glossary::obligations_for(&glossary.entries[0], block.source, true)?;
+    assert_eq!(
+        owed.iter().map(|item| item.source_form).collect::<Vec<_>>(),
+        ["Elizabeth Bennet", "Lizzy"]
+    );
+    for target in [
+        "الیزابت بنت و لیزی و نورا آمدند.",
+        "نورا و لیزی و الیزابت بنت آمدند.",
+    ] {
+        let done = Translation { target, ..block };
+        assert!(glossary::check(&glossary, [done])?.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn glossary_alias_case() -> Result<(), Box<dyn std::error::Error>> {
+    let mut glossary = names();
+    glossary.entries[0].aliases.push("Bennet".into());
+    if let AliasTargets::Mapped(mapped) = &mut glossary.entries[0].alias_targets {
+        mapped.insert("Bennet".into(), "بنت".into());
+    }
+    let source = "Elizabeth Bennet arrived. They called her Bennet.";
+    for target in ["الیزابت بنت آمد.", "الیزابت بنت آمد. `بنت`"] {
+        let findings = glossary::check(
+            &glossary,
+            [Translation {
+                id: "b1",
+                source,
+                target,
+            }],
+        )?;
+        assert_eq!(findings.len(), 1, "{target}");
+        assert_eq!(findings[0].source_forms, ["Bennet"]);
+    }
+    Ok(())
+}
+
+#[test]
+fn glossary_alias_control() -> Result<(), Box<dyn std::error::Error>> {
+    let mut glossary = names();
+    glossary.entries[0].aliases = vec!["Miss Elizabeth Bennet".into(), "Lizzy".into()];
+    glossary.entries[0].alias_targets = AliasTargets::Mapped(
+        [
+            ("Miss Elizabeth Bennet".into(), "بنت".into()),
+            ("Lizzy".into(), "لیزی".into()),
+        ]
+        .into(),
+    );
+    for (source, target) in [
+        (
+            "Elizabeth Bennet arrived. They called her Miss Elizabeth Bennet.",
+            "الیزابت بنت آمد. بنت رفت.",
+        ),
+        (
+            "Elizabeth Bennet arrived. They called her Miss Elizabeth Bennet.",
+            "بنت آمد. الیزابت بنت رفت.",
+        ),
+        (
+            "Elizabeth Bennet arrived. They called her Lizzy.",
+            "الیزابت بنت آمد. او را لیزی صدا زدند.",
+        ),
+        ("Elizabeth Bennet met Elizabeth Bennet.", "الیزابت بنت آمد."),
+    ] {
+        assert!(
+            glossary::check(
+                &glossary,
+                [Translation {
+                    id: "b1",
+                    source,
+                    target
+                }]
+            )?
+            .is_empty(),
+            "{target}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn first_mention_keeps_markup_and_ignores_names_inside_urls()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -64,6 +215,117 @@ fn first_mention_keeps_markup_and_ignores_names_inside_urls()
         0
     );
     assert_eq!(blocks, once);
+    Ok(())
+}
+
+#[test]
+fn term_intro_case() -> Result<(), Box<dyn std::error::Error>> {
+    for (target, expected) in [
+        (
+            "**الیزابت** بنت آمد.",
+            "**الیزابت** بنت (Elizabeth Bennet) آمد.",
+        ),
+        (
+            "الیزابت **بنت** آمد.",
+            "الیزابت **بنت (Elizabeth Bennet)** آمد.",
+        ),
+    ] {
+        let glossary = names();
+        let mut blocks = [MentionBlock {
+            id: "b1".into(),
+            chapter: "c1".into(),
+            target: target.into(),
+        }];
+        let report = glossary::enforce_first_mentions(&glossary, &mut blocks)?;
+        assert_eq!(
+            report.introduced.get("g0001").map(String::as_str),
+            Some("b1"),
+            "{target}"
+        );
+        assert_eq!(blocks[0].target, expected);
+        assert_eq!(
+            glossary::enforce_first_mentions(&glossary, &mut blocks)?.flattened,
+            0
+        );
+        assert_eq!(blocks[0].target, expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn term_intro_control() -> Result<(), Box<dyn std::error::Error>> {
+    for (target, policy) in [
+        ("لیزی آمد.", glossary::ParentheticalPolicy::FirstMention),
+        ("**الیزابت** بنت آمد.", glossary::ParentheticalPolicy::Never),
+        (
+            "**الیزابت** بنت (Elizabeth Bennet) آمد.",
+            glossary::ParentheticalPolicy::FirstMention,
+        ),
+        (
+            "https://example.test/الیزابت-بنت",
+            glossary::ParentheticalPolicy::FirstMention,
+        ),
+    ] {
+        let mut glossary = names();
+        glossary.policy.original_parenthetical = policy;
+        let mut blocks = [MentionBlock {
+            id: "b1".into(),
+            chapter: "c1".into(),
+            target: target.into(),
+        }];
+        glossary::enforce_first_mentions(&glossary, &mut blocks)?;
+        assert_eq!(blocks[0].target, target);
+    }
+    Ok(())
+}
+
+#[test]
+fn term_scripts_case() -> Result<(), Box<dyn std::error::Error>> {
+    for (name, alias, text) in [
+        ("김민수", "민수", "민수는 책을 읽었다."),
+        ("박수진", "수진", "박수진에게 편지를 보냈다."),
+    ] {
+        let mut entry = glossary::make_entry(1, name, "person", 1, [alias.to_owned()]);
+        entry.locked = true;
+        entry.target = "نام".into();
+        let glossary = glossary::Glossary {
+            entries: vec![entry],
+            ..Default::default()
+        };
+        let entries = glossary::entries_for_source(&glossary, text, 0, "ko-KR");
+        assert_eq!(
+            entries.first().map(|entry| entry.source.as_str()),
+            Some(name)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn term_scripts_control() -> Result<(), Box<dyn std::error::Error>> {
+    for (name, text, language, ambiguous) in [
+        ("Ali", "Alice went home.", "en", false),
+        ("长安", "新长安街", "zh-Hans", true),
+        ("علی", "علی‌پور آمد.", "fa", false),
+        ("민수", "민수는 책을 읽었다.", "", false),
+    ] {
+        let mut entry = glossary::make_entry(1, name, "person", 1, []);
+        entry.locked = true;
+        entry.target = "نام".into();
+        let glossary = glossary::Glossary {
+            entries: vec![entry],
+            ..Default::default()
+        };
+        assert!(
+            glossary::entries_for_source(&glossary, text, 0, language).is_empty(),
+            "{text}"
+        );
+        assert_eq!(
+            glossary::ambiguous_source_terms(&glossary, text, language)?.contains(&name),
+            ambiguous,
+            "{text}"
+        );
+    }
     Ok(())
 }
 

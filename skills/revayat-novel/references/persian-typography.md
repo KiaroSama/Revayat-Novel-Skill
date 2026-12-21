@@ -43,12 +43,17 @@ isolate Latin fragments with `<bdi>` or `unicode-bidi: isolate`.
 | `ك` | `ک` | Arabic kaf → Persian keheh |
 | `ـ` | removed | tatweel/kashida is decorative |
 | `٠`–`٩` | `۰`–`۹` | Arabic-Indic → Persian digits |
-| `0`–`9` | `۰`–`۹` | only outside identifiers; `--digits keep` disables |
+| `0`–`9` | `۰`–`۹` | only outside identifiers. Use `falint fix <work> --keep-digits` to preserve digit forms |
 | `,` `;` `?` | `،` `؛` `؟` | only after a Persian letter or digit |
-| `"…"` | `«…»` | `--no-quotes` disables |
-| `...` | `…` | `--no-ellipsis` disables |
+| `"…"` | `«…»` | review quotation changes |
+| `...` | `…` | review ellipsis changes |
 | ` ،` | `،` | no space before punctuation |
 | `،x` | `، x` | one space after |
+
+For standalone UTF-8 text, `persian-lint --digits` accepts `persian`,
+`latin` and `keep`. Use `falint lint <work>` to inspect the Book IR before
+applying changes. Preserve authored Arabic quotations in their original
+letterforms and review any affected unit individually before committing edits.
 
 ## Zero-width non-joiner (نیم‌فاصله)
 

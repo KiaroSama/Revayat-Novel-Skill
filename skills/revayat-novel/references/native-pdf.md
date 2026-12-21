@@ -21,6 +21,18 @@ Use optional Tesseract for missing or unusable text. Run `revayat-novel ocr-side
 
 See [extraction.md](extraction.md) for intake and [watermarks.md](watermarks.md) for reviewing candidate scan derivatives.
 
+MinerU conversion without a page map writes `mineru-intermediate.json`. Use a
+separate directory to inspect that output. To create a PDF page job, supply the
+retained original PDF and run `revayat-novel ocr-sidecar <input.pdf> --mineru
+<content-list.json> --mineru-page-map <map.json> --out <work>`.
+
+The map uses the schema `revayat-novel/mineru-page-map@1`, `source_sha256` for
+the PDF, `mineru_sha256` for the original JSON, and ordered `pages` entries
+with zero-based `page_idx` and one-based `page_number`. Verify those entries
+against the physical PDF pages before importing. The importer checks both
+digests and the coverage and order against the PDF census. For scanned prose,
+use native extraction with the reviewed OCR sidecar before render review.
+
 ## Translate and compare pages
 
 Use page jobs, keeping the source page artifact and all its split worksheets.

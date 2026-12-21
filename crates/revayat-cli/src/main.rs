@@ -1,9 +1,11 @@
 #![forbid(unsafe_code)]
 
+mod cmd_edition;
 mod cmd_ingest;
 mod cmd_meta;
 mod cmd_persian;
 mod cmd_pipeline;
+mod cmd_speech;
 
 use std::{
     path::{Path, PathBuf},
@@ -80,6 +82,11 @@ enum Command {
         #[command(subcommand)]
         cmd: cmd_pipeline::FluencyCmd,
     },
+    /// Review candidate dialogue and direct thoughts in context
+    SpeechReview {
+        #[command(subcommand)]
+        cmd: cmd_speech::SpeechReviewCmd,
+    },
     /// Source-to-target meaning fidelity verification pass
     Meaning {
         #[command(subcommand)]
@@ -97,6 +104,11 @@ enum Command {
     },
     /// Compare rendered source and target PNGs for visual regressions
     RenderQa(cmd_pipeline::RenderQaArgs),
+    /// Prepare or verify an independent reading PDF review
+    EditionPdf {
+        #[command(subcommand)]
+        cmd: cmd_edition::EditionPdfCmd,
+    },
     /// Render DOCX to PDF using optional LibreOffice or Microsoft Word
     Wordrender(cmd_pipeline::WordRenderArgs),
     /// Inspect binary health, bundled Vazirmatn fonts, manifests, and optional tools
@@ -130,10 +142,12 @@ fn command_name(cmd: &Command) -> &'static str {
         Command::Build(_) => "build",
         Command::Falint { .. } => "falint",
         Command::Fluency { .. } => "fluency",
+        Command::SpeechReview { .. } => "speech-review",
         Command::Meaning { .. } => "meaning",
         Command::Qa { .. } => "qa",
         Command::DocQa { .. } => "doc-qa",
         Command::RenderQa(_) => "render-qa",
+        Command::EditionPdf { .. } => "edition-pdf",
         Command::Wordrender(_) => "wordrender",
         Command::Doctor(_) => "doctor",
         Command::PersianLint(_) => "persian-lint",
@@ -145,8 +159,26 @@ fn command_name(cmd: &Command) -> &'static str {
 }
 
 fn open_log(explicit: Option<&Path>) -> Option<RunLog> {
-    let base = explicit.map(Path::to_path_buf)?;
-    RunLog::create(base, "revayat-novel").ok()
+    match RunLog::create(explicit?, "revayat-novel") {
+        Ok(log) => Some(log),
+        Err(_) => {
+            warn_log_failure();
+            None
+        }
+    }
+}
+
+fn warn_log_failure() {
+    eprintln!("warning: requested operational log could not be written");
+}
+
+fn record_log(log: &mut Option<RunLog>, level: LogLevel, message: std::fmt::Arguments<'_>) {
+    if let Some(logger) = log.as_mut()
+        && logger.log(level, &message.to_string()).is_err()
+    {
+        warn_log_failure();
+        *log = None;
+    }
 }
 
 fn dispatch(command: Command) -> Result<u8> {
@@ -163,10 +195,12 @@ fn dispatch(command: Command) -> Result<u8> {
         Command::Build(args) => cmd_pipeline::run_build(args),
         Command::Falint { cmd } => cmd_persian::run_falint(cmd),
         Command::Fluency { cmd } => cmd_pipeline::run_fluency(cmd),
+        Command::SpeechReview { cmd } => cmd_speech::run(cmd),
         Command::Meaning { cmd } => cmd_pipeline::run_meaning(cmd),
         Command::Qa { cmd } => cmd_pipeline::run_qa(cmd),
         Command::DocQa { cmd } => cmd_pipeline::run_doc_qa(cmd),
         Command::RenderQa(args) => cmd_pipeline::run_render_qa(args),
+        Command::EditionPdf { cmd } => cmd_edition::run(cmd),
         Command::Wordrender(args) => cmd_pipeline::run_wordrender(args),
         Command::Doctor(args) => cmd_pipeline::run_doctor_cmd(args),
         Command::PersianLint(args) => cmd_persian::run_persian_lint(args),
@@ -177,52 +211,17 @@ fn dispatch(command: Command) -> Result<u8> {
     }
 }
 
-fn redact_for_log(input: &str) -> String {
-    let mut out = String::with_capacity(input.len().min(256));
-    for token in input.split_whitespace() {
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        let lower = token.to_ascii_lowercase();
-        if let Some(scheme_end) = token.find("://") {
-            let after = &token[scheme_end + 3..];
-            if let Some(at) = after.find('@') {
-                let host = &after[at + 1..];
-                out.push_str(&token[..scheme_end + 3]);
-                out.push_str("[REDACTED]@");
-                out.push_str(host);
-                continue;
-            }
-        }
-        if let Some((k, _)) = token.split_once('=') {
-            let kl = k.to_ascii_lowercase();
-            if kl.contains("token")
-                || kl.contains("secret")
-                || kl.contains("password")
-                || kl.contains("passwd")
-                || kl.contains("apikey")
-                || kl.contains("api_key")
-                || kl.contains("auth")
-                || kl.contains("cookie")
-            {
-                out.push_str(k);
-                out.push_str("=[REDACTED]");
-                continue;
-            }
-        }
-        if lower == "bearer" {
-            out.push_str("Bearer");
-            continue;
-        }
-        out.push_str(token);
-        if out.len() >= 256 {
-            let cut = out.floor_char_boundary(256);
-            out.truncate(cut);
-            out.push_str("...");
-            break;
-        }
+fn log_error_code(error: &anyhow::Error) -> &'static str {
+    use revayat_pipeline::PipelineError;
+
+    match error.downcast_ref::<PipelineError>() {
+        Some(PipelineError::Worksheet(_) | PipelineError::Budget(_)) => "worksheet",
+        Some(
+            PipelineError::Workflow(_) | PipelineError::Duplicate(_) | PipelineError::Stale(_),
+        ) => "workflow",
+        _ if error.chain().any(|cause| cause.is::<std::io::Error>()) => "io",
+        _ => "command",
     }
-    out.replace(['\r', '\n'], " ")
 }
 
 fn main() -> ExitCode {
@@ -235,29 +234,29 @@ fn main() -> ExitCode {
     }
     let sub = command_name(&cli.command);
     let mut log = open_log(cli.log_dir.as_deref());
-    if let Some(logger) = log.as_mut() {
-        let _ = logger.log(LogLevel::Info, &format!("command_start command={sub}"));
-    }
+    record_log(
+        &mut log,
+        LogLevel::Info,
+        format_args!("command_start command={sub}"),
+    );
 
     match dispatch(cli.command) {
         Ok(code) => {
-            if let Some(logger) = log.as_mut() {
-                let _ = logger.log(
-                    LogLevel::Info,
-                    &format!("command_exit command={sub} exit_code={code}"),
-                );
-            }
+            record_log(
+                &mut log,
+                LogLevel::Info,
+                format_args!("command_exit command={sub} exit_code={code}"),
+            );
             ExitCode::from(code)
         }
         Err(err) => {
             let msg = format!("{err:#}");
-            if let Some(logger) = log.as_mut() {
-                let safe = redact_for_log(&msg);
-                let _ = logger.log(
-                    LogLevel::Error,
-                    &format!("command_failed command={sub} error={safe}"),
-                );
-            }
+            let code = log_error_code(&err);
+            record_log(
+                &mut log,
+                LogLevel::Error,
+                format_args!("command_failed command={sub} error_code={code}"),
+            );
             eprintln!("error: {msg}");
             ExitCode::FAILURE
         }
@@ -266,17 +265,24 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::redact_for_log;
+    use super::log_error_code;
+    use revayat_pipeline::PipelineError;
 
     #[test]
-    fn redacts_credentialed_urls_and_secret_kv_pairs() {
-        let raw = "fetch https://user:topsecret@example.com/ch1 failed api_key=abc123 token=xyz";
-        let safe = redact_for_log(raw);
-        assert!(!safe.contains("topsecret"));
-        assert!(!safe.contains("abc123"));
-        assert!(!safe.contains("xyz"));
-        assert!(safe.contains("https://[REDACTED]@example.com/ch1"));
-        assert!(safe.contains("api_key=[REDACTED]"));
-        assert!(safe.contains("token=[REDACTED]"));
+    fn rejected_input_uses_fixed_log_codes() {
+        for (error, code) in [
+            (
+                PipelineError::Workflow("locked phrase".into()).into(),
+                "workflow",
+            ),
+            (
+                PipelineError::Worksheet("invalid phrase".into()).into(),
+                "worksheet",
+            ),
+            (std::io::Error::other("sample path").into(), "io"),
+            (anyhow::anyhow!("unclassified failure"), "command"),
+        ] {
+            assert_eq!(log_error_code(&error), code);
+        }
     }
 }

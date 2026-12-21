@@ -10,24 +10,81 @@ use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     ops::Range,
+    sync::LazyLock,
 };
 use unicode_normalization::char::is_combining_mark;
 
 pub fn standalone_spans(text: &str, needle: &str) -> Vec<Range<usize>> {
+    source_spans(text, needle, "")
+}
+
+fn language_is(language: &str, expected: &str) -> bool {
+    language
+        .split(['-', '_'])
+        .next()
+        .is_some_and(|primary| primary.eq_ignore_ascii_case(expected))
+}
+
+fn source_spans(text: &str, needle: &str, language: &str) -> Vec<Range<usize>> {
     if needle.is_empty() {
         return Vec::new();
     }
     let joined = |c: char| {
         c.is_alphanumeric() || is_combining_mark(c) || matches!(c, '_' | '\u{200c}' | '\u{200d}')
     };
+    let korean = language_is(language, "ko") && needle.ends_with(|c| matches!(c, '가'..='힣'));
     text.match_indices(needle)
         .filter_map(|(start, value)| {
             let end = start + value.len();
+            let tail = &text[end..];
+            let particle = korean
+                && [
+                    "은", "는", "이", "가", "을", "를", "의", "에", "에서", "에게", "와", "과",
+                    "로", "으로", "도", "만",
+                ]
+                .into_iter()
+                .any(|suffix| {
+                    tail.strip_prefix(suffix)
+                        .is_some_and(|rest| !rest.chars().next().is_some_and(joined))
+                });
             (!text[..start].chars().next_back().is_some_and(joined)
-                && !text[end..].chars().next().is_some_and(joined))
-            .then_some(start..end)
+                && (!tail.chars().next().is_some_and(joined) || particle))
+                .then_some(start..end)
         })
         .collect()
+}
+
+pub fn ambiguous_source_terms<'a>(
+    glossary: &'a Glossary,
+    text: &str,
+    language: &str,
+) -> Result<Vec<&'a str>, crate::glossentry::Error> {
+    if !language_is(language, "zh") {
+        return Ok(Vec::new());
+    }
+    static HAN: LazyLock<Result<regex::Regex, regex::Error>> =
+        LazyLock::new(|| regex::Regex::new(r"\A\p{Han}+\z"));
+    let han = HAN.as_ref().map_err(Clone::clone)?;
+    let is_han = |c: char| han.is_match(c.encode_utf8(&mut [0; 4]));
+    let prose = prose_of(text)?;
+    Ok(glossary
+        .entries
+        .iter()
+        .filter(|entry| {
+            entry.locked
+                && surface_forms(entry).any(|form| {
+                    han.is_match(form)
+                        && prose.match_indices(form).any(|(start, found)| {
+                            prose[..start].chars().next_back().is_some_and(is_han)
+                                || prose[start + found.len()..]
+                                    .chars()
+                                    .next()
+                                    .is_some_and(is_han)
+                        })
+                })
+        })
+        .map(|entry| entry.source.as_str())
+        .collect())
 }
 
 pub fn parenthetical_policy(value: &str) -> Result<ParentheticalPolicy, String> {
@@ -64,6 +121,8 @@ pub fn mentioned_in_prose(target: &str, form: &str) -> Result<bool, fancy_regex:
 }
 
 pub fn prose_of(text: &str) -> Result<String, fancy_regex::Error> {
+    #[cfg(test)]
+    WORK_COUNTS.with(|count| count.set((count.get().0 + 1, count.get().1)));
     let mut prose = String::new();
     for span in parse_markup(text)
         .into_iter()
@@ -83,13 +142,29 @@ pub fn entries_for_text<'a>(
     text: &str,
     top_n: usize,
 ) -> Vec<&'a GlossaryEntry> {
+    entries_for_source(glossary, text, top_n, "")
+}
+
+pub fn entries_for_source<'a>(
+    glossary: &'a Glossary,
+    text: &str,
+    top_n: usize,
+    language: &str,
+) -> Vec<&'a GlossaryEntry> {
     let mut hit: Vec<_> = glossary
         .entries
         .iter()
-        .filter(|entry| surface_forms(entry).any(|form| !standalone_spans(text, form).is_empty()))
+        .filter(|entry| {
+            surface_forms(entry).any(|form| !source_spans(text, form, language).is_empty())
+        })
         .collect();
+    if top_n == 0 {
+        return hit;
+    }
     let mut ids: HashSet<_> = hit.iter().map(|entry| entry.id.as_str()).collect();
     let mut frequent: Vec<_> = glossary.entries.iter().collect();
+    #[cfg(test)]
+    WORK_COUNTS.with(|count| count.set((count.get().0, count.get().1 + 1)));
     frequent.sort_by_key(|entry| std::cmp::Reverse(entry.frequency));
     hit.extend(
         frequent
@@ -205,13 +280,21 @@ pub fn voice_problems(glossary: &Glossary) -> Vec<String> {
 }
 
 pub fn render_voice_cards(glossary: &Glossary, text: &str) -> Result<String, fancy_regex::Error> {
+    render_source_voice_cards(glossary, text, "")
+}
+
+pub fn render_source_voice_cards(
+    glossary: &Glossary,
+    text: &str,
+    language: &str,
+) -> Result<String, fancy_regex::Error> {
     let prose = prose_of(text)?;
     let cards: Vec<_> = glossary
         .voices
         .iter()
         .filter_map(|voice| {
             let (entry, _) = voice_entry(glossary, voice);
-            let seen = |s| !standalone_spans(&prose, s).is_empty();
+            let seen = |s| !source_spans(&prose, s, language).is_empty();
             if entry.map_or_else(
                 || seen(&voice.character),
                 |entry| surface_forms(entry).any(seen),
@@ -249,14 +332,22 @@ pub fn obligations_for<'a>(
     source: &str,
     distinct: bool,
 ) -> Result<Vec<Obligation<'a>>, fancy_regex::Error> {
-    let prose = prose_of(source)?;
+    Ok(source_obligations(entry, &prose_of(source)?, distinct, ""))
+}
+
+fn source_obligations<'a>(
+    entry: &'a GlossaryEntry,
+    prose: &str,
+    distinct: bool,
+    language: &str,
+) -> Vec<Obligation<'a>> {
     let mut forms: Vec<_> = surface_forms(entry).collect();
     forms.sort_by_key(|form| std::cmp::Reverse(form.chars().count()));
     let mut consumed: Vec<Range<usize>> = Vec::new();
     let mut owed = Vec::new();
     for form in forms {
         let mut used = false;
-        for span in standalone_spans(&prose, form) {
+        for span in source_spans(prose, form, language) {
             if !consumed
                 .iter()
                 .any(|other| span.start < other.end && other.start < span.end)
@@ -298,7 +389,7 @@ pub fn obligations_for<'a>(
             accepted,
         });
     }
-    Ok(owed)
+    owed
 }
 
 pub fn owed_forms<'a>(
@@ -331,14 +422,100 @@ pub struct Violation {
     pub excerpt: String,
 }
 
+fn overlaps(a: &Range<usize>, b: &Range<usize>) -> bool {
+    a.start < b.end && b.start < a.end
+}
+
+fn assign_ranges(candidates: &[&[Range<usize>]], used: &mut Vec<Range<usize>>) -> bool {
+    let Some((choices, remaining)) = candidates.split_first() else {
+        return true;
+    };
+    for choice in *choices {
+        if used.iter().any(|other| overlaps(choice, other)) {
+            continue;
+        }
+        used.push(choice.clone());
+        if assign_ranges(remaining, used) {
+            return true;
+        }
+        used.pop();
+    }
+    false
+}
+
+fn missing_obligations<'a>(
+    owed: &'a [Obligation<'_>],
+    target: &str,
+    distinct: bool,
+) -> Vec<&'a Obligation<'a>> {
+    let candidates: Vec<Vec<_>> = owed
+        .iter()
+        .map(|item| {
+            item.accepted
+                .iter()
+                .flat_map(|form| standalone_spans(target, form))
+                .collect()
+        })
+        .collect();
+    let mut used = Vec::new();
+    let mut missed_overlap = false;
+    let mut unmet = owed
+        .iter()
+        .zip(&candidates)
+        .filter_map(|(item, choices)| {
+            if choices.is_empty() {
+                return Some(item);
+            }
+            if distinct {
+                if let Some(choice) = choices
+                    .iter()
+                    .find(|choice| !used.iter().any(|other| overlaps(choice, other)))
+                {
+                    used.push(choice.clone());
+                } else {
+                    missed_overlap = true;
+                    return Some(item);
+                }
+            }
+            None
+        })
+        .collect::<Vec<_>>();
+    if missed_overlap {
+        let mut alternatives: Vec<_> = candidates
+            .iter()
+            .filter(|choices| !choices.is_empty())
+            .map(Vec::as_slice)
+            .collect();
+        alternatives.sort_by_key(|choices| choices.len());
+        used.clear();
+        if assign_ranges(&alternatives, &mut used) {
+            unmet = owed
+                .iter()
+                .zip(&candidates)
+                .filter_map(|(item, choices)| choices.is_empty().then_some(item))
+                .collect();
+        }
+    }
+    unmet
+}
+
 pub fn check<'a>(
     glossary: &Glossary,
     translations: impl IntoIterator<Item = Translation<'a>>,
-) -> Result<Vec<Violation>, fancy_regex::Error> {
+) -> Result<Vec<Violation>, crate::glossentry::Error> {
+    check_source(glossary, translations, "")
+}
+
+pub fn check_source<'a>(
+    glossary: &Glossary,
+    translations: impl IntoIterator<Item = Translation<'a>>,
+    language: &str,
+) -> Result<Vec<Violation>, crate::glossentry::Error> {
+    crate::glossentry::validate(glossary)?;
     let locked: Vec<_> = glossary
         .entries
         .iter()
-        .filter(|entry| entry.locked && !canonical(entry).is_empty())
+        .filter(|entry| entry.locked)
         .collect();
     let mut violations = Vec::new();
     if locked.is_empty() {
@@ -349,17 +526,11 @@ pub fn check<'a>(
         .filter(|block| !block.target.trim().is_empty())
     {
         let target = prose_of(block.target.trim())?;
+        let source = prose_of(block.source)?;
         for entry in &locked {
-            let owed = obligations_for(entry, block.source, glossary.policy.keep_aliases_distinct)?;
-            let unmet: Vec<_> = owed
-                .iter()
-                .filter(|item| {
-                    !item
-                        .accepted
-                        .iter()
-                        .any(|form| !standalone_spans(&target, form).is_empty())
-                })
-                .collect();
+            let distinct = glossary.policy.keep_aliases_distinct;
+            let owed = source_obligations(entry, &source, distinct, language);
+            let unmet = missing_obligations(&owed, &target, distinct);
             if let Some(first) = unmet.first() {
                 violations.push(Violation {
                     block: block.id.into(),
@@ -468,10 +639,7 @@ fn flatten_in_prose(
     Ok((render_spans(&spans), matches.len()))
 }
 
-fn placement(
-    target: &str,
-    name: &str,
-) -> Result<Option<(usize, Range<usize>)>, fancy_regex::Error> {
+fn placement(target: &str, name: &str) -> Result<Option<(usize, usize)>, fancy_regex::Error> {
     let (spans, view) = prose_view(target)?;
     let matches = standalone_spans(&view, name);
     let mut offset = 0;
@@ -485,9 +653,9 @@ fn placement(
             && span.footnote.is_none()
             && let Some(range) = matches
                 .iter()
-                .find(|range| range.start >= offset && range.end <= offset + len)
+                .find(|range| range.end > offset && range.end <= offset + len)
         {
-            return Ok(Some((i, range.start - offset..range.end - offset)));
+            return Ok(Some((i, range.end - offset)));
         }
         offset += len;
     }
@@ -565,10 +733,10 @@ pub fn enforce_first_mentions(
             if let Some(i) = owner {
                 let target = &mut targets[i];
                 if standalone_spans(&prose_view(&target.target)?.1, first).is_empty()
-                    && let Some((span, range)) = placement(&target.target, later)?
+                    && let Some((span, end)) = placement(&target.target, later)?
                 {
                     let mut spans = parse_markup(&target.target);
-                    spans[span].text.replace_range(range, first);
+                    spans[span].text.insert_str(end, &first[later.len()..]);
                     target.target = render_spans(&spans);
                 }
                 placed = true;
@@ -584,4 +752,35 @@ pub fn enforce_first_mentions(
     }
     blocks.clone_from_slice(&targets);
     Ok(report)
+}
+
+#[cfg(test)]
+thread_local! {
+    static WORK_COUNTS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+#[cfg(test)]
+#[test]
+fn glossary_work_counts_parsing_and_sorting() -> Result<(), Box<dyn std::error::Error>> {
+    let mut glossary = Glossary::default();
+    for (index, name, target) in [(1, "Ali", "علی"), (2, "Nora", "نورا"), (3, "Sam", "سام")]
+    {
+        let mut entry = make_entry(index, name, "person", index, []);
+        entry.target = target.into();
+        entry.locked = true;
+        glossary.entries.push(entry);
+    }
+    WORK_COUNTS.with(|count| count.set((0, 0)));
+    let block = Translation {
+        id: "b1",
+        source: "Ali and Nora met Sam.",
+        target: "علی و نورا سام را دیدند.",
+    };
+    assert!(check(&glossary, [block])?.is_empty());
+    assert_eq!(entries_for_text(&glossary, block.source, 0).len(), 3);
+    assert_eq!(WORK_COUNTS.with(std::cell::Cell::get), (2, 0));
+    WORK_COUNTS.with(|count| count.set((0, 0)));
+    assert_eq!(entries_for_text(&glossary, "Ali", 2).len(), 3);
+    assert_eq!(WORK_COUNTS.with(std::cell::Cell::get), (0, 1));
+    Ok(())
 }

@@ -26,7 +26,7 @@ pub(crate) enum Phase {
     RolledBack,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Record {
     schema: String,
@@ -43,7 +43,7 @@ enum Kind {
     Tree,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Participant {
     pub(crate) destination: String,
@@ -153,12 +153,21 @@ fn classify(base: &Path, p: &Participant, phase: Phase) -> Result<Layout, Instal
     Err(InstallError::Conflict(destination))
 }
 
+pub(crate) fn consistent_participant(
+    base: &Path,
+    participant: &Participant,
+    phase: Phase,
+) -> Result<(), InstallError> {
+    let layout = classify(base, participant, phase)?;
+    if phase == Phase::RolledBack && layout != Layout::Restored {
+        return Err(InstallError::Conflict(base.join(&participant.destination)));
+    }
+    Ok(())
+}
+
 pub(crate) fn consistent(base: &Path, record: &Record) -> Result<(), InstallError> {
-    for p in &record.participants {
-        let layout = classify(base, p, record.phase)?;
-        if record.phase == Phase::RolledBack && layout != Layout::Restored {
-            return Err(InstallError::Conflict(base.join(&p.destination)));
-        }
+    for participant in &record.participants {
+        consistent_participant(base, participant, record.phase)?;
     }
     Ok(())
 }
@@ -186,14 +195,24 @@ fn receipt_path(state: &Path, record: &Record) -> PathBuf {
     state.join(format!("receipt-{}.json", record.token))
 }
 
+fn receipt_matches(
+    receipt: &Path,
+    journal_bytes: &[u8],
+    phase: Phase,
+) -> Result<bool, InstallError> {
+    if files::kind(receipt)?.is_none() {
+        return Ok(false);
+    }
+    if phase == Phase::Prepared || files::read(receipt, files::MAX_RECORD)? != journal_bytes {
+        return Err(InstallError::Conflict(receipt.into()));
+    }
+    Ok(true)
+}
+
 fn finish(state: &Path, journal: &Path, record: &Record) -> Result<PathBuf, InstallError> {
     let receipt = receipt_path(state, record);
     let journal_bytes = files::read(journal, files::MAX_RECORD)?;
-    if files::kind(&receipt)?.is_some() {
-        if files::read(&receipt, files::MAX_RECORD)? != journal_bytes {
-            return Err(InstallError::Conflict(receipt));
-        }
-    } else {
+    if !receipt_matches(&receipt, &journal_bytes, record.phase)? {
         save_record(&receipt, record)?;
     }
     fs::remove_file(journal).at("Remove completed journal", journal)?;
@@ -249,6 +268,12 @@ fn recover_locked(base: &Path, state: &Path) -> Result<Option<InstallReport>, In
         })
         .collect::<Result<Vec<_>, _>>()?;
     if record.phase != Phase::Committed {
+        let receipt = receipt_path(state, &record);
+        let journal_bytes = files::read(&journal, files::MAX_RECORD)?;
+        if receipt_matches(&receipt, &journal_bytes, record.phase)? {
+            consistent(base, &record)?;
+            return report(base, state, &journal, &record).map(Some);
+        }
         for (p, decision) in record.participants.iter().zip(decisions).rev() {
             let destination = base.join(&p.destination);
             if classify(base, p, record.phase)? != decision {

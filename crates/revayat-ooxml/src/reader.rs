@@ -8,8 +8,9 @@ use roxmltree::Node;
 
 use crate::{
     OoxmlError,
+    lists::NativeNumbering,
     media::{Media, resolve_drawing},
-    opc::{self, Package, R, Relationship, W, child, related, required, text_of},
+    opc::{self, Package, R, Relationship, RunStyles, W, child, related, required, text_of},
     render::safe_hyperlink,
 };
 
@@ -22,6 +23,16 @@ pub fn read_docx(path: &Path, assets_dir: &Path) -> Result<BookDocument, OoxmlEr
     let rels = package.relationships(&main)?;
     let types = package.content_types()?;
     let (title, lang) = metadata(&mut package, path)?;
+    let numbering_xml = NativeNumbering::xml(&mut package, &rels)?;
+    let numbering = numbering_xml
+        .as_deref()
+        .map(|xml| opc::parse(xml, "numbering part"))
+        .transpose()?;
+    let styles_xml = RunStyles::xml(&mut package, &rels)?;
+    let styles = styles_xml
+        .as_deref()
+        .map(|xml| opc::parse(xml, "styles part"))
+        .transpose()?;
     let mut book = BookDocument::new(SourceFormat::Docx, sha256_file(path)?, title, lang);
     let mut anchors = BTreeMap::new();
     for n in body
@@ -49,6 +60,8 @@ pub fn read_docx(path: &Path, assets_dir: &Path) -> Result<BookDocument, OoxmlEr
         notes: Vec::new(),
         book_title: book.title.clone(),
         sections: Vec::new(),
+        numbering: NativeNumbering::new(numbering.as_ref().map(|doc| doc.root_element()))?,
+        styles: RunStyles::new(styles.as_ref().map(|doc| doc.root_element()))?,
     };
     let mut blocks = intake.blocks(body, &rels)?;
     if blocks.is_empty() {
@@ -242,6 +255,7 @@ fn materialize_notes(
             let n = bodies.get(note.original.as_str()).ok_or_else(|| {
                 OoxmlError::Package(format!("missing {tag} body {}", note.original))
             })?;
+            intake.numbering.reset();
             let mut blocks = intake.blocks(*n, &note_rels)?;
             if blocks.iter().all(|block| matches!(block, Block::Paragraph { runs, .. } if runs.iter().all(|run| run.text.trim().is_empty() && run.footnote_ref.is_none()))) {
                 return Err(OoxmlError::Package(format!("referenced {tag} body is empty")));
@@ -299,6 +313,8 @@ pub(crate) struct Intake<'a> {
     notes: Vec<NoteOccurrence>,
     book_title: String,
     sections: Vec<DocumentSection>,
+    numbering: NativeNumbering<'a, 'a>,
+    styles: RunStyles<'a, 'a>,
 }
 
 pub(crate) fn block_id(n: Node<'_, '_>, instance: usize) -> String {
@@ -357,6 +373,27 @@ impl Intake<'_> {
         let style = ppr
             .and_then(|p| child(p, W, "pStyle"))
             .and_then(|p| p.attribute((W, "val")));
+        let native_list = self.numbering.paragraph(n)?;
+        let numbering_context = || {
+            OoxmlError::Unsupported(format!(
+                "numbering on incompatible paragraph {}",
+                block_id(n, 0)
+            ))
+        };
+        if native_list.is_some()
+            && matches!(
+                style,
+                Some(
+                    "RevayatSectionBoundary"
+                        | "RevayatSectionPage"
+                        | "RevayatBookTitle"
+                        | "RevayatSceneBreak"
+                        | "Caption"
+                )
+            )
+        {
+            return Err(numbering_context());
+        }
         if matches!(style, Some("RevayatSectionBoundary" | "RevayatSectionPage"))
             && crate::sections::section_node(n).is_some()
             && n.children().filter(Node::is_element).all(|v| {
@@ -386,21 +423,35 @@ impl Intake<'_> {
             }))
             && n.descendants().any(|a| a.has_tag_name((W, "fldChar")))
         {
+            if native_list.is_some() {
+                return Err(numbering_context());
+            }
             return Ok(());
         }
         if style == Some("RevayatSceneBreak") && text_of(n) == "***" {
             out.push(Block::SceneBreak { id: block_id(n, 0) });
             return Ok(());
         }
+        let children = n.children().filter(Node::is_element);
+        if let Some(node) = children.clone().find(|node| {
+            node.tag_name().namespace() != Some(W)
+                || !matches!(
+                    node.tag_name().name(),
+                    "r" | "hyperlink" | "pPr" | "bookmarkStart" | "bookmarkEnd" | "proofErr"
+                )
+        }) {
+            return Err(OoxmlError::Unsupported(format!(
+                "paragraph element {}",
+                node.tag_name().name()
+            )));
+        }
+        let content = children.filter(|node| matches!(node.tag_name().name(), "r" | "hyperlink"));
         if style == Some("Caption")
             && child(n, W, "bookmarkStart").is_none()
             && let Some(Block::Image { caption, .. }) = out.last_mut()
             && caption.is_empty()
         {
-            for run in n
-                .children()
-                .filter(|x| x.has_tag_name((W, "r")) || x.has_tag_name((W, "hyperlink")))
-            {
+            for run in content {
                 for e in self.events(run, rels)? {
                     if let Event::Text(t) = e {
                         caption.push(t);
@@ -422,6 +473,11 @@ impl Intake<'_> {
                     .filter(|n| *n < 9)
                     .map(|n| n + 1)
             });
+        if level.is_some() && native_list.is_some() {
+            return Err(numbering_context());
+        }
+        let list_style = native_list.map(revayat_core::ListStyle::paragraph_style);
+        let style = list_style.as_deref().or(style);
         let mut runs = Vec::new();
         let sequence = std::cell::Cell::new(0);
         let mut recognizable = false;
@@ -447,31 +503,23 @@ impl Intake<'_> {
                 }
             }
         };
-        for node in n.children().filter(Node::is_element) {
-            match node.tag_name().name() {
-                "r" | "hyperlink" if node.tag_name().namespace() == Some(W) => {}
-                "pPr" | "bookmarkStart" | "bookmarkEnd" | "proofErr"
-                    if node.tag_name().namespace() == Some(W) =>
-                {
-                    continue;
-                }
-                _ => {
-                    return Err(OoxmlError::Unsupported(format!(
-                        "paragraph element {}",
-                        node.tag_name().name()
-                    )));
-                }
-            }
+        for node in content {
             for event in self.events(node, rels)? {
                 recognizable = true;
                 match event {
                     Event::Text(t) => runs.push(t),
                     Event::Image(m) => {
+                        if native_list.is_some() {
+                            return Err(numbering_context());
+                        }
                         flush(out, &mut runs, false);
                         out.push(self.image(&m, block_id(n, sequence.get()))?);
                         sequence.set(sequence.get() + 1);
                     }
                     Event::Break => {
+                        if native_list.is_some() {
+                            return Err(numbering_context());
+                        }
                         flush(out, &mut runs, false);
                         out.push(Block::PageBreak {
                             id: block_id(n, sequence.get()),
@@ -535,24 +583,10 @@ impl Intake<'_> {
         link: Option<&str>,
         out: &mut Vec<Event>,
     ) -> Result<(), OoxmlError> {
-        let props = child(n, W, "rPr");
-        let has = |tag| props.and_then(|p| child(p, W, tag)).is_some_and(on);
-        let prop = |tag| {
-            props
-                .and_then(|p| child(p, W, tag))
-                .and_then(|p| p.attribute((W, "val")))
-        };
-        let template = TextRun {
-            bold: has("b") || has("bCs"),
-            italic: has("i") || has("iCs"),
-            verbatim: prop("rStyle") == Some("RevayatVerbatim"),
-            underline: props.and_then(|p| child(p, W, "u")).is_some() && prop("u") != Some("none"),
-            strikethrough: has("strike") || has("dstrike"),
-            superscript: prop("vertAlign") == Some("superscript"),
-            subscript: prop("vertAlign") == Some("subscript"),
-            hyperlink: link.map(str::to_owned),
-            lang: prop("lang").map(str::to_owned),
-            ..TextRun::default()
+        let appearance = self.styles.for_run(n)?;
+        let with_link = |mut run: TextRun| {
+            run.hyperlink = link.map(str::to_owned);
+            Event::Text(run)
         };
         for c in n.children().filter(Node::is_element) {
             if c.tag_name().namespace() != Some(W) {
@@ -569,10 +603,7 @@ impl Intake<'_> {
                         _ => "\n",
                     };
                     if !text.is_empty() {
-                        out.push(Event::Text(TextRun {
-                            text: text.into(),
-                            ..template.clone()
-                        }));
+                        out.extend(appearance.text_runs(text).into_iter().map(with_link));
                     }
                 }
                 "br" => out.push(Event::Break),
@@ -595,20 +626,19 @@ impl Intake<'_> {
                         canonical: canonical.clone(),
                         number,
                     });
-                    out.push(Event::Text(TextRun {
+                    out.push(with_link(TextRun {
                         footnote_ref: Some(canonical),
-                        ..template.clone()
+                        ..appearance.template(false)
                     }));
                 }
-                "noBreakHyphen" | "softHyphen" => out.push(Event::Text(TextRun {
-                    text: if c.has_tag_name((W, "noBreakHyphen")) {
+                "noBreakHyphen" | "softHyphen" => {
+                    let text = if c.has_tag_name((W, "noBreakHyphen")) {
                         "\u{2011}"
                     } else {
                         "\u{00ad}"
-                    }
-                    .into(),
-                    ..template.clone()
-                })),
+                    };
+                    out.extend(appearance.text_runs(text).into_iter().map(with_link));
+                }
                 "rPr" | "footnoteRef" | "endnoteRef" | "lastRenderedPageBreak" => {}
                 _ => {
                     return Err(OoxmlError::Unsupported(format!(

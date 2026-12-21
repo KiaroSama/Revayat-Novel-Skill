@@ -5,7 +5,7 @@ argument-hint: [working directory, default ./work]
 
 Resume the translation in `${1:-work}` at the first incomplete or stale stage of the [six-stage workflow](../skills/revayat-novel/references/multi-agent-workflow.md). Read the workflow log and inspect the current Book IR, request manifests, glossary, and review records. Preserve journals, old replies, and independent edits. A persistent lock file alone does not mean a process owns it.
 
-Reuse the recorded serial or parallel choice. If none was recorded, ask before spawning workers and work serially until answered. The coordinator owns shared writes and the log. For a web novel, verify the recorded chapter manifest and source snapshots before continuing. Use the resume mode of `revayat-novel web-import` if offered by the installed version. A changed source is a blocker; do not re-extract over a translated book or claim cached chapters are current.
+Reuse the recorded serial or parallel choice. If none was recorded, ask before spawning workers and work serially until answered. The coordinator owns shared writes and the log. For a web novel, compare the Book IR with the independently retained chapter files and reading order. Verify remote changes separately when needed. Import a changed source into a new work directory and verify any translations carried forward.
 
 Before continuing translation or independent fluency review, read and apply both
 `persian` and `persian-writing` through

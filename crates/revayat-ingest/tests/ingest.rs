@@ -20,6 +20,12 @@ use zip::{ZipWriter, write::SimpleFileOptions};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+#[path = "ingest/epub_order.rs"]
+mod epub_order;
+
+#[path = "ingest/note_placement.rs"]
+mod note_placement;
+
 fn png() -> Result<Vec<u8>, image::ImageError> {
     let mut bytes = Cursor::new(Vec::new());
     DynamicImage::ImageRgb8(RgbImage::from_pixel(3, 2, Rgb([50, 100, 150])))
@@ -68,6 +74,10 @@ fn imports_epub_in_spine_order_with_original_assets_and_notes() -> TestResult {
     assert_eq!(book.title, "Sample");
     assert_eq!(book.chapters.len(), 1);
     assert_eq!(book.chapters[0].title, "From the TOC");
+    assert_eq!(
+        book.chapters[0].authored_navigation_title(),
+        Some("From the TOC")
+    );
     assert!(matches!(
         book.chapters[0].blocks[0],
         Block::Heading { level: 1, .. }

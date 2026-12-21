@@ -1,4 +1,5 @@
 use std::{
+    cell::OnceCell,
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
@@ -7,6 +8,7 @@ use revayat_core::{
     Block, BookDocument, FootnoteOrigin, RunState, base_of, load_book, published_digest,
     sha256_bytes,
 };
+use revayat_ingest::OcrReviewIndex;
 
 use crate::{
     PipelineError,
@@ -23,33 +25,88 @@ pub(crate) struct PageWorksheets {
     pub unit_ids: Vec<String>,
 }
 
-pub(crate) fn scanned_review(
-    work: &Path,
-    page: u32,
-    subset: &BookDocument,
-) -> Result<String, PipelineError> {
+pub(crate) fn adopted_transcript(subset: &BookDocument, page: u32) -> bool {
     let id = format!("p{page:04}-ocr-");
-    let adopted_transcript = subset
+    subset
         .chapters
         .iter()
         .flat_map(|chapter| &chapter.blocks)
-        .any(|block| block.id().starts_with(&id));
-    Ok(revayat_ingest::verify_reviewed_ocr_page(
-        work,
-        &subset.source_sha256,
-        page,
-        adopted_transcript,
-    )?)
+        .any(|block| block.id().starts_with(&id))
+}
+
+#[derive(Default)]
+pub(crate) struct ScanReview {
+    index: OnceCell<OcrReviewIndex>,
+    failure: OnceCell<String>,
+}
+
+impl ScanReview {
+    fn index(
+        &self,
+        work: &Path,
+        subset: &BookDocument,
+        page: u32,
+    ) -> Result<&OcrReviewIndex, PipelineError> {
+        if let Some(index) = self.index.get() {
+            return Ok(index);
+        }
+        if let Some(failure) = self.failure.get() {
+            return Err(PipelineError::Workflow(failure.clone()));
+        }
+        #[cfg(test)]
+        crate::pages::scan_index_tests::record_package_load();
+        let index =
+            OcrReviewIndex::load(work, &subset.source_sha256, page).inspect_err(|error| {
+                self.failure.get_or_init(|| error.to_string());
+            })?;
+        Ok(self.index.get_or_init(|| index))
+    }
+
+    pub(crate) fn bind(
+        &self,
+        work: &Path,
+        subset: &BookDocument,
+        job: &PageJob,
+        review_exists: bool,
+    ) -> Result<Option<String>, PipelineError> {
+        let adopted = adopted_transcript(subset, job.page);
+        if job.source_pdf.as_ref().is_some_and(|source| source.scanned)
+            && (review_exists || adopted)
+        {
+            let digest = self
+                .index(work, subset, job.page)?
+                .source_page_digest(subset, job.page, adopted)?;
+            Ok(Some(digest.into()))
+        } else {
+            Ok(None)
+        }
+    }
 }
 
 pub(crate) fn require_scanned_review(
     work: &Path,
     job: &PageJob,
     subset: &BookDocument,
+    scan: &ScanReview,
 ) -> Result<(), PipelineError> {
     if job.source_pdf.as_ref().is_some_and(|source| source.scanned) {
-        let current = scanned_review(work, job.page, subset)?;
-        if job.ocr_review_sha256.as_deref() != Some(current.as_str()) {
+        if subset.chapters.iter().any(|chapter| {
+            chapter
+                .provenance
+                .as_ref()
+                .and_then(|source| source.source_locator.as_deref())
+                == Some(revayat_ingest::MINERU_SOURCE_FILENAME)
+        }) {
+            return Err(PipelineError::Workflow(format!(
+                "MinerU scan prose on page {} requires extraction with reviewed OCR",
+                job.page
+            )));
+        }
+        let adopted = adopted_transcript(subset, job.page);
+        let current = scan
+            .index(work, subset, job.page)?
+            .page_digest(job.page, adopted)?;
+        if job.ocr_review_sha256.as_deref() != Some(current) {
             return Err(PipelineError::Workflow(format!(
                 "scan review is not current for page {}",
                 job.page
@@ -117,22 +174,22 @@ pub(crate) fn validate_worksheets(
     work: &Path,
     book: &BookDocument,
     plan: &PagePlan,
+    reissue_plain: bool,
+    state: Option<&RunState>,
 ) -> Result<(), PipelineError> {
     let manifest = work.join("pages").join(chunk::MANIFEST_FILENAME);
-    let source = if let Some(revision) = &plan.prompt_source_revision {
-        let snapshot = snapshot(work);
-        let source = load_book(&snapshot)?;
-        if plan.prompt.is_none() || published_digest(&source)? != *revision {
-            return Err(PipelineError::Stale(snapshot));
-        }
-        Some(source)
-    } else if plan.prompt.is_some() {
+    let snapshot = snapshot(work);
+    let source = load_book(&snapshot)?;
+    if plan.prompt.is_some() != plan.prompt_source_revision.is_some() {
         return Err(PipelineError::Stale(manifest));
-    } else {
-        None
-    };
-    let prompt = PromptSource::reopen(source.as_ref().unwrap_or(book), plan.prompt.as_ref())?;
-    let original_pages = source.as_ref().map(page_books).transpose()?;
+    }
+    if let Some(revision) = &plan.prompt_source_revision
+        && published_digest(&source)? != *revision
+    {
+        return Err(PipelineError::Stale(snapshot));
+    }
+    let prompt = PromptSource::reopen(&source, plan.prompt.as_ref())?;
+    let original_pages = page_books(&source)?;
     for job in &plan.jobs {
         let binding = format!(
             "{}:{}:{}",
@@ -149,44 +206,26 @@ pub(crate) fn validate_worksheets(
         {
             return Err(PipelineError::Stale(manifest));
         }
-        if let Some(original_pages) = &original_pages {
-            let original = original_pages
-                .get(&job.page)
-                .ok_or_else(|| PipelineError::Stale(manifest.clone()))?;
-            if sha256_bytes(original.to_json()?.as_bytes()) != job.source {
-                return Err(PipelineError::Stale(manifest));
-            }
-            let expected = sheets(original, job.page, &binding, plan.budget, &prompt)?;
-            if expected.first != job.sheet
-                || expected.additional != job.additional_sheets
-                || expected.unit_ids != job.unit_ids
-            {
-                return Err(PipelineError::Stale(manifest));
-            }
-            for sheet in job.sheets() {
-                chunk::check_prompt_wire(&work.join("pages"), sheet)?;
-            }
-            continue;
+        let original = original_pages
+            .get(&job.page)
+            .ok_or_else(|| PipelineError::Stale(manifest.clone()))?;
+        if sha256_bytes(original.to_json()?.as_bytes()) != job.source {
+            return Err(PipelineError::Stale(manifest));
         }
-        for (index, sheet) in job.sheets().enumerate() {
-            let context = prompt.frame(&sheet.units)?;
-            if !chunk::budget_fits(plan.budget, &sheet.units, context.as_deref())
-                || *sheet
-                    != chunk::create_sheet(
-                        sheet_id(job.page, index),
-                        &binding,
-                        sheet.units.clone(),
-                        context,
-                    )?
-            {
-                return Err(PipelineError::Stale(manifest));
-            }
+        let expected = sheets(original, job.page, &binding, plan.budget, &prompt)?;
+        if expected.first != job.sheet
+            || expected.additional != job.additional_sheets
+            || expected.unit_ids != job.unit_ids
+        {
+            return Err(PipelineError::Stale(manifest));
         }
     }
-    if let Some(source) = &source {
-        validate_live_neighbors(work, source, book, plan, &prompt)?;
-    }
-    Ok(())
+    validate_live_neighbors(work, &source, book, plan, &prompt, state)?;
+    chunk::verify_issued_sheets(
+        &work.join("pages"),
+        plan.jobs.iter().flat_map(PageJob::sheets),
+        reissue_plain,
+    )
 }
 
 fn validate_live_neighbors(
@@ -195,6 +234,7 @@ fn validate_live_neighbors(
     book: &BookDocument,
     plan: &PagePlan,
     prompt: &PromptSource,
+    state: Option<&RunState>,
 ) -> Result<(), PipelineError> {
     let neighbor_ids: BTreeSet<_> = plan
         .jobs
@@ -205,7 +245,13 @@ fn validate_live_neighbors(
     if neighbor_ids.is_empty() {
         return Ok(());
     }
-    let state = RunState::load(work)?;
+    let loaded;
+    let state = if let Some(state) = state {
+        state
+    } else {
+        loaded = RunState::load(work)?;
+        &loaded
+    };
     let original = source_units(source)?
         .into_iter()
         .map(|unit| (unit.id.clone(), unit))
@@ -283,6 +329,21 @@ pub(crate) fn restore_source(
             }
         })
         .collect();
+    book.footnotes.retain(|note| {
+        note.origin != FootnoteOrigin::Translator
+            || note
+                .anchor_block
+                .as_deref()
+                .is_none_or(|anchor| !ids.contains(anchor))
+    });
+    copy_owned_units(book, source, &ids)
+}
+
+pub(crate) fn copy_owned_units(
+    book: &mut BookDocument,
+    source: &BookDocument,
+    ids: &BTreeSet<&str>,
+) -> Result<(), PipelineError> {
     let mut original = BTreeMap::new();
     let mut remember = |block: &Block| {
         if ids.contains(block.id()) {
@@ -314,13 +375,6 @@ pub(crate) fn restore_source(
     if ids.contains("title") {
         book.title.clone_from(&source.title);
     }
-    book.footnotes.retain(|note| {
-        note.origin != FootnoteOrigin::Translator
-            || note
-                .anchor_block
-                .as_deref()
-                .is_none_or(|anchor| !ids.contains(anchor))
-    });
     for chapter in &mut book.chapters {
         if ids.contains(chapter.id.as_str())
             && let Some(before) = source

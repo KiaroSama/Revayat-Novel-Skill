@@ -99,7 +99,7 @@ Run `revayat-novel falint lint`, `revayat-novel qa docx <candidate.docx> --work 
 
 **Output:** Final candidate, complete finding and repair log, current QA results, and checked renders. If Word, LibreOffice, or another needed backend is missing, name the coverage gap.
 
-**Pass:** Typography clean; strict book and DOCX checks pass; the review applies to the exact candidate; document QA returns `ok: true` and `verified: true`. Keep nonblocking observations in the log. Unknown coverage and unresolved failures block verified delivery.
+**Pass:** Typography and package checks exit successfully, the visual evidence covers every page of the exact candidate, and the re-check receipt is current. For `qa docx --json`, read `findings` and `counts` and clear every error. Keep nonblocking observations in the log. After recording the final-stage receipt, require successful `qa check <work>` and `doc-qa check <candidate.docx> --work <work>` before delivery.
 
 ## Stage 6: Final review and delivery
 

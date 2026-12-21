@@ -3,19 +3,22 @@ use std::{fs, path::PathBuf, time::Duration};
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 use revayat_core::{BOOK_FILENAME, Finding, Severity, load_book};
-use revayat_ooxml::{BuildOptions, build_docx, check_docx};
+use revayat_ooxml::BuildOptions;
 use revayat_pipeline::{
     batch,
-    chunk::{ChunkBudget, build_worksheets_with_prompt, chunk_status},
+    chunk::{ChunkBudget, build_work_worksheets, chunk_status, resolve_chunk_dir},
     editorial::{FluencyEdit, ReviewClaims, fluency, meaning},
     merge::merge_work_dir,
     pages::{self, VisualReview},
     prompt::PromptOptions,
     qa::qa_work_dir,
-    render::{render_qa, wordrender},
+    render::wordrender,
     run_doctor,
-    stages::{EvidenceFile, RenderEvidence, StageEvidence},
+    stages::{EvidenceFile, StageEvidence},
 };
+
+mod render_qa;
+mod validation;
 
 #[derive(Args)]
 pub struct PromptArgs {
@@ -154,12 +157,21 @@ pub struct BuildArgs {
     pub out: PathBuf,
     #[arg(long)]
     pub no_toc: bool,
+    /// Disable generated page numbers for books without authored sections.
     #[arg(long)]
     pub no_page_numbers: bool,
+    /// Set the first header for books without authored sections, or repeat the authored value.
     #[arg(long)]
     pub header: Option<String>,
+    /// Set the first footer for books without authored sections, or repeat the authored value.
     #[arg(long)]
     pub footer: Option<String>,
+    /// Use the approved font-profile.json in this work directory.
+    #[arg(long)]
+    pub font_profile: bool,
+    /// Use the approved illustration-profile.json in this work directory.
+    #[arg(long)]
+    pub illustration_profile: bool,
     #[arg(long)]
     pub json: bool,
 }
@@ -211,11 +223,18 @@ pub enum QaCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Run OOXML/RTL/font/image checks on a built DOCX
+    /// Check the DOCX package. Use doc-qa check --work for final delivery.
     Docx {
         docx: PathBuf,
+        /// Compare the package's structural content with this Book IR working directory
         #[arg(long)]
         work: Option<PathBuf>,
+        /// Require the approved font profile stamp in the package.
+        #[arg(long, requires = "work")]
+        font_profile: bool,
+        /// Require the approved illustration profile stamp in the package.
+        #[arg(long, requires = "work")]
+        illustration_profile: bool,
         #[arg(long)]
         json: bool,
     },
@@ -223,8 +242,10 @@ pub enum QaCmd {
 
 #[derive(Subcommand)]
 pub enum DocQaCmd {
+    /// Check the DOCX package and verify delivery when --work is supplied
     Check {
         docx: PathBuf,
+        /// Require current sign-off and the exact reviewed document revision for this work
         #[arg(long)]
         work: Option<PathBuf>,
         #[arg(long)]
@@ -244,15 +265,19 @@ pub enum DocQaCmd {
 #[derive(Args)]
 pub struct RenderQaArgs {
     /// Optional built DOCX to render via LibreOffice/Word and rasterize with pure-Rust hayro
+    #[arg(required_unless_present = "source", requires = "out", conflicts_with_all = ["target", "diff"])]
     pub docx: Option<PathBuf>,
     /// Output directory for rendered PNGs and visual diff artifacts (required in DOCX mode)
-    #[arg(long)]
+    #[arg(long, requires = "docx", conflicts_with = "target")]
     pub out: Option<PathBuf>,
+    /// Load the Book IR and font profile for a profiled Word edition.
+    #[arg(long, requires = "docx")]
+    pub work: Option<PathBuf>,
     /// Source reference PDF (optional in DOCX mode) or reference PNG (in PNG pair mode)
-    #[arg(long)]
+    #[arg(long, required_unless_present = "docx")]
     pub source: Option<PathBuf>,
     /// Target rendered PNG (in PNG pair mode)
-    #[arg(long)]
+    #[arg(long, required_unless_present = "docx")]
     pub target: Option<PathBuf>,
     /// Optional diff PNG output path (in PNG pair mode)
     #[arg(long)]
@@ -283,6 +308,9 @@ pub struct DoctorArgs {
     /// Compare the embedded logo with an original PNG.
     #[arg(long)]
     pub verify_logo: Option<PathBuf>,
+    /// Require the installed fonts, workflow guides, and applicable host manifests to be valid
+    #[arg(long)]
+    pub verify_package: bool,
     /// Emit machine-readable JSON output
     #[arg(long)]
     pub json: bool,
@@ -300,10 +328,9 @@ pub fn run_chunk(cmd: ChunkCmd) -> Result<u8> {
             prompt,
             json,
         } => {
-            let book = load_book(work.join(BOOK_FILENAME))?;
-            let out_dir = out.unwrap_or_else(|| work.join(revayat_pipeline::chunk::CHUNKS_DIR));
             let (options, budget) = prompt.split(max_tokens);
-            let manifest = build_worksheets_with_prompt(&book, &out_dir, budget, &options)?;
+            let (out_dir, manifest) =
+                build_work_worksheets(&work, out.as_deref(), budget, &options)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&manifest)?);
             } else {
@@ -316,7 +343,7 @@ pub fn run_chunk(cmd: ChunkCmd) -> Result<u8> {
         }
         ChunkCmd::Status { work, dir, json } => {
             let book = load_book(work.join(BOOK_FILENAME))?;
-            let target = dir.unwrap_or_else(|| work.join(revayat_pipeline::chunk::CHUNKS_DIR));
+            let target = resolve_chunk_dir(&work, dir.as_deref())?;
             let status = chunk_status(&book, &target)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&status)?);
@@ -449,15 +476,30 @@ pub fn run_merge(args: MergeArgs) -> Result<u8> {
 }
 
 pub fn run_build(args: BuildArgs) -> Result<u8> {
-    let book = load_book(args.work.join(BOOK_FILENAME))?;
+    let work = args
+        .work
+        .canonicalize()
+        .context("resolve build work directory")?;
+    let book = load_book(work.join(BOOK_FILENAME))?;
     let options = BuildOptions {
-        assets_dir: args.work.join("assets"),
+        assets_dir: work.join("assets"),
         toc: !args.no_toc,
         page_numbers: !args.no_page_numbers,
         header: args.header,
         footer: args.footer,
     };
-    let report = build_docx(&book, &args.out, &options)?;
+    let profile = validation::requested_font_profile(&work, args.font_profile)?;
+    let illustrations = args
+        .illustration_profile
+        .then(|| revayat_pipeline::stages::load_illustration_profile(&work, &book))
+        .transpose()?;
+    let report = options.build_with_profiles(
+        &book,
+        &args.out,
+        profile.as_ref(),
+        illustrations.as_ref(),
+        |out| validation::check_build_output(&work, &book, out),
+    )?;
     if args.json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
@@ -555,7 +597,13 @@ pub fn run_qa(cmd: QaCmd) -> Result<u8> {
             }
             Ok(if has_errors { 1 } else { 0 })
         }
-        QaCmd::Docx { docx, work, json } => run_docx_check(docx, work, json),
+        QaCmd::Docx {
+            docx,
+            work,
+            json,
+            font_profile,
+            illustration_profile,
+        } => run_docx_check(docx, work, json, font_profile, illustration_profile),
     }
 }
 
@@ -565,7 +613,7 @@ pub fn run_doc_qa(cmd: DocQaCmd) -> Result<u8> {
             if let Some(work) = &work {
                 revayat_pipeline::stages::check_delivery_document(work, &docx)?;
             }
-            run_docx_check(docx, work, json)
+            run_docx_check(docx, work, json, false, false)
         }
         DocQaCmd::Review {
             docx,
@@ -583,17 +631,53 @@ pub fn run_doc_qa(cmd: DocQaCmd) -> Result<u8> {
                 bail!("review evidence must identify the supplied DOCX and a visual review stage");
             }
             pages::record_stage(&work, stage.stage, &evidence, 0)?;
-            run_docx_check(docx, Some(work), json)
+            run_docx_check(docx, Some(work), json, false, false)
         }
     }
 }
 
-fn run_docx_check(docx: PathBuf, work: Option<PathBuf>, json: bool) -> Result<u8> {
-    let book = match work {
+fn run_docx_check(
+    docx: PathBuf,
+    work: Option<PathBuf>,
+    json: bool,
+    expect_fonts: bool,
+    expect_illustrations: bool,
+) -> Result<u8> {
+    let profile = work
+        .as_deref()
+        .map(|work| {
+            if expect_fonts {
+                validation::requested_font_profile(work, true)
+            } else {
+                Ok(revayat_pipeline::stages::font_profile_for_document(
+                    work, &docx,
+                )?)
+            }
+        })
+        .transpose()?
+        .flatten();
+    let book = match work.as_deref() {
         Some(dir) => Some(load_book(dir.join(BOOK_FILENAME))?),
         None => None,
     };
-    let report = check_docx(&docx, book.as_ref())?;
+    let illustrations = work
+        .as_deref()
+        .zip(book.as_ref())
+        .map(|(work, book)| {
+            if expect_illustrations {
+                revayat_pipeline::stages::load_illustration_profile(work, book).map(Some)
+            } else {
+                revayat_pipeline::stages::illustration_profile_for_document(work, book, &docx)
+            }
+        })
+        .transpose()?
+        .flatten();
+    let report = revayat_ooxml::check_docx_with_profiles(
+        &docx,
+        book.as_ref(),
+        profile.as_ref(),
+        illustrations.as_ref(),
+    )?;
     let has_errors = report
         .findings
         .iter()
@@ -611,81 +695,7 @@ fn run_docx_check(docx: PathBuf, work: Option<PathBuf>, json: bool) -> Result<u8
 }
 
 pub fn run_render_qa(args: RenderQaArgs) -> Result<u8> {
-    if let Some(docx) = args.docx {
-        let out_dir = args
-            .out
-            .context("--out <dir> is required when running render-qa on a DOCX")?;
-        if args.timeout == 0 {
-            bail!("timeout must be greater than zero");
-        }
-        let document = EvidenceFile::capture(&docx)?;
-        let rendered = wordrender(&docx, &out_dir, Duration::from_secs(args.timeout))?;
-        let target_dir = out_dir.join("target_pages");
-        let target_pngs = revayat_ingest::render_pdf_pages(&rendered.pdf, &target_dir, args.dpi)?;
-        let evidence = RenderEvidence {
-            document,
-            pdf: EvidenceFile::capture(&rendered.pdf)?,
-            pages: target_pngs
-                .iter()
-                .map(|path| EvidenceFile::capture(path))
-                .collect::<Result<_, _>>()?,
-        };
-        if evidence.document != EvidenceFile::capture(&docx)? || evidence.pages.is_empty() {
-            bail!("rendered document changed or produced no review pages");
-        }
-        let evidence_path = out_dir.join("render-evidence.json");
-        if let Some(source_pdf) = args.source {
-            let source_dir = out_dir.join("source_pages");
-            let source_pngs = revayat_ingest::render_pdf_pages(&source_pdf, &source_dir, args.dpi)?;
-            let diff_dir = out_dir.join("diff_pages");
-            fs::create_dir_all(&diff_dir)?;
-            let mut reports = Vec::new();
-            let mut any_finding = source_pngs.len() != target_pngs.len();
-            for (idx, (src, tgt)) in source_pngs.iter().zip(target_pngs.iter()).enumerate() {
-                let diff_path = diff_dir.join(format!("page_{:04}_diff.png", idx + 1));
-                let rep = render_qa(src, tgt, Some(&diff_path))?;
-                if !rep.findings.is_empty() {
-                    any_finding = true;
-                }
-                reports.push(rep);
-            }
-            let summary = serde_json::json!({
-                "source_pages": source_pngs.len(),
-                "target_pages": target_pngs.len(),
-                "comparisons": reports,
-                "render_evidence": (!any_finding).then_some(&evidence_path),
-            });
-            if !any_finding {
-                evidence.write(&evidence_path)?;
-            }
-            println!("{}", serde_json::to_string_pretty(&summary)?);
-            return Ok(if any_finding { 1 } else { 0 });
-        }
-        evidence.write(&evidence_path)?;
-        let summary = serde_json::json!({
-            "pdf": rendered.pdf,
-            "target_pages": target_pngs,
-            "render_evidence": evidence_path,
-        });
-        println!("{}", serde_json::to_string_pretty(&summary)?);
-        return Ok(0);
-    }
-
-    let source = args
-        .source
-        .context("provide either <docx> --out <dir> or --source <png> --target <png>")?;
-    let target = args
-        .target
-        .context("--target <png> is required in PNG comparison mode")?;
-    let report = render_qa(&source, &target, args.diff.as_deref())?;
-    if args.json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
-    } else if report.findings.is_empty() {
-        println!("OK: rendered pages match within tolerance.");
-    } else {
-        println!("render-qa findings: {}", report.findings.join(", "));
-    }
-    Ok(if report.findings.is_empty() { 0 } else { 1 })
+    render_qa::run_render_qa(args)
 }
 
 pub fn run_wordrender(args: WordRenderArgs) -> Result<u8> {
@@ -727,6 +737,11 @@ pub fn run_doctor_cmd(args: DoctorArgs) -> Result<u8> {
             report.manifests.values().filter(|&&ok| ok).count(),
             report.manifests.len()
         );
+        println!("package valid: {}", report.integrity.valid);
+        for (tool, path) in &report.optional_tools {
+            let status = if path.is_some() { "present" } else { "absent" };
+            println!("{tool}: {status}");
+        }
     }
-    Ok(0)
+    Ok(u8::from(args.verify_package && !report.integrity.valid))
 }

@@ -1,6 +1,7 @@
 use std::{
     collections::BTreeMap,
     env, fs,
+    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -13,10 +14,10 @@ pub struct InstallArgs {
     /// Target agent: claude, kiro, codex, cursor, cline, hermes, opencode, antigravity, or all
     #[arg(long)]
     pub agent: Option<String>,
-    /// Install scope: user or project
+    /// Install scope: user or project. Required as project when using --path.
     #[arg(long)]
     pub scope: Option<String>,
-    /// Explicit destination base directory
+    /// Explicit destination base directory. Requires --scope project.
     #[arg(long)]
     pub path: Option<PathBuf>,
     /// Overwrite an existing installation
@@ -61,11 +62,12 @@ pub enum EvalAdjudicateCmd {
     },
 }
 
-fn detect_home() -> PathBuf {
-    env::var_os("HOME")
-        .or_else(|| env::var_os("USERPROFILE"))
+fn detect_home() -> Option<PathBuf> {
+    ["HOME", "USERPROFILE"]
+        .into_iter()
+        .filter_map(env::var_os)
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
+        .find(|path| path.is_absolute() && path.is_dir())
 }
 
 fn detect_payload(explicit: Option<&Path>) -> PathBuf {
@@ -88,6 +90,14 @@ fn detect_payload(explicit: Option<&Path>) -> PathBuf {
 }
 
 pub fn run_install(args: InstallArgs) -> Result<u8> {
+    use revayat_installer::Scope;
+
+    let scope = args
+        .scope
+        .as_deref()
+        .map(str::parse)
+        .transpose()?
+        .unwrap_or(Scope::User);
     let mut raw = Vec::new();
     if let Some(agent) = args.agent {
         raw.push("--agent".into());
@@ -109,21 +119,32 @@ pub fn run_install(args: InstallArgs) -> Result<u8> {
     }
 
     let project = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let home = detect_home();
+    let home =
+        match scope {
+            Scope::User => Some(detect_home().context(
+                "User scope requires an existing absolute home from HOME or USERPROFILE",
+            )?),
+            Scope::Project => None,
+        };
     let payload = detect_payload(args.payload.as_deref());
     let current_exe = env::current_exe().ok();
 
-    let output =
-        revayat_installer::run_with_bin(&raw, &project, &home, &payload, current_exe.as_deref())?;
+    let output = revayat_installer::run_with_bin(
+        &raw,
+        &project,
+        home.as_deref().unwrap_or(&project),
+        &payload,
+        current_exe.as_deref(),
+    )?;
     println!("{}", output.json);
     Ok(output.exit_code)
 }
 
 pub fn run_eval_score(args: EvalScoreArgs) -> Result<u8> {
     let benchmark = load_cases(args.cases.as_deref())?;
-    let raw = fs::read_to_string(&args.answers)
+    let object = adjudicate::object_file(&args.answers)
         .with_context(|| format!("read answers file {}", args.answers.display()))?;
-    let answers: BTreeMap<String, String> = serde_json::from_str(&raw)
+    let answers: BTreeMap<String, String> = serde_json::from_value(object)
         .with_context(|| format!("parse JSON answers map from {}", args.answers.display()))?;
     let report = grade(&benchmark, &answers);
     if args.json {
@@ -152,11 +173,24 @@ pub fn run_eval_adjudicate(cmd: EvalAdjudicateCmd) -> Result<u8> {
     match cmd {
         EvalAdjudicateCmd::Prepare { out, cases } => {
             let prepared = adjudicate::prepare(cases.as_deref())?;
-            if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
-                fs::create_dir_all(parent)?;
-            }
-            fs::write(&out, serde_json::to_string_pretty(&prepared)?.as_bytes())
-                .with_context(|| format!("write {}", out.display()))?;
+            let bytes = serde_json::to_vec_pretty(&prepared)?;
+            let parent = out
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            fs::create_dir_all(parent)?;
+            let mut staged = tempfile::NamedTempFile::new_in(parent)
+                .with_context(|| format!("stage review beside {}", out.display()))?;
+            staged
+                .write_all(&bytes)
+                .and_then(|()| staged.as_file().sync_all())
+                .with_context(|| format!("write review {}", out.display()))?;
+            staged
+                .persist_noclobber(&out)
+                .map_err(|error| error.error)
+                .with_context(|| {
+                    format!("create new review {} (exclusive write)", out.display())
+                })?;
             println!("Prepared adjudication template -> {}", out.display());
             Ok(0)
         }

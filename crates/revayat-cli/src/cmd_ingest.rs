@@ -1,4 +1,9 @@
-use std::{collections::BTreeSet, fs, path::PathBuf};
+use std::{
+    collections::BTreeSet,
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
@@ -7,20 +12,21 @@ use revayat_core::{
     SourceFormat, TextRun, sha256_bytes,
 };
 use revayat_ingest::{
-    RasterBasis, clean, import_html_files, import_mineru_with_assets, import_url, inspect_pdf,
-    preview, read_epub, read_pdf, run_tesseract_tsv, scan_layout, survey,
+    RasterBasis, clean, import_html_files, import_mineru_with_assets, import_mineru_with_source,
+    import_url_snapshot, inspect_pdf, preview, read_epub, read_pdf, run_tesseract_tsv, scan_layout,
+    survey,
 };
 use revayat_ooxml::read_docx;
 use serde::Serialize;
 
 #[derive(Args)]
 pub struct ExtractArgs {
-    /// Source file (.docx, .epub, .pdf, .html) or directory of HTML chapters
+    /// Source file (.docx, .epub, .pdf, .html, .htm, .txt, .md) or directory of HTML chapters in lexical path order
     pub input: PathBuf,
     /// Output working directory (writes book.json and lossless assets/)
     #[arg(long)]
     pub out: PathBuf,
-    /// Override the source language, for example ja or zh-Hant.
+    /// Override the source language, for example ja or zh-Hant. Plain text defaults to en.
     #[arg(long)]
     pub source_lang: Option<String>,
     /// Original recognition sidecar for explicitly reviewed scanned PDF pages
@@ -36,14 +42,17 @@ pub struct ExtractArgs {
 
 #[derive(Args)]
 pub struct WebImportArgs {
-    /// Chapter or book URL to fetch via rustls
+    /// Canonical public chapter URL
     pub url: String,
-    /// Output working directory (writes book.json and raw HTML)
+    /// Output working directory (writes book.json, source.html, and snapshot metadata)
     #[arg(long)]
     pub out: PathBuf,
     /// HTTP timeout in seconds
     #[arg(long, default_value_t = 30)]
     pub timeout: u64,
+    /// Exact additional illustration hostname (repeat for each host)
+    #[arg(long = "allow-image-host", value_name = "HOST")]
+    pub allowed_image_hosts: Vec<String>,
     /// Emit machine-readable JSON summary
     #[arg(long)]
     pub json: bool,
@@ -53,18 +62,22 @@ pub struct WebImportArgs {
 pub enum CleanScanCmd {
     /// Inspect scanned raster image dimensions and contrast
     Survey {
-        /// Directory or raster image path
+        /// Single raster image to survey
         input: PathBuf,
         #[arg(long)]
         json: bool,
     },
-    /// Clean scanned pages into an output directory
+    /// Clean one scan and write a separate PNG
     Run {
+        /// Single raster image to clean
         input: PathBuf,
+        /// Output raster path ending in .png
         #[arg(long)]
         out: PathBuf,
+        /// Allow cleaning above the 6% colored-pixel limit
         #[arg(long)]
         force: bool,
+        /// Whiten visible pixels at or above this brightness when cleanup runs
         #[arg(long)]
         threshold: Option<u8>,
         #[arg(long)]
@@ -72,11 +85,15 @@ pub enum CleanScanCmd {
     },
     /// Generate cleaned preview PNGs
     Preview {
+        /// Single raster image to preview
         input: PathBuf,
+        /// Output directory for original.png and cleaned.png
         #[arg(long)]
         out: PathBuf,
+        /// Allow cleaning above the 6% colored-pixel limit
         #[arg(long)]
         force: bool,
+        /// Whiten visible pixels at or above this brightness when cleanup runs
         #[arg(long)]
         threshold: Option<u8>,
         #[arg(long)]
@@ -100,6 +117,9 @@ pub struct OcrSidecarArgs {
     /// Import an existing MinerU JSON export instead of invoking tesseract
     #[arg(long)]
     pub mineru: Option<PathBuf>,
+    /// Source-bound page map for importing MinerU output as a PDF page job
+    #[arg(long, requires = "mineru")]
+    pub mineru_page_map: Option<PathBuf>,
     #[arg(long)]
     pub json: bool,
 }
@@ -113,11 +133,83 @@ struct ExtractSummary {
     assets: usize,
 }
 
-fn publish_book(path: &std::path::Path, book: &BookDocument) -> Result<()> {
+fn prepare_work_dir(path: &Path) -> Result<()> {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("create parent directory {}", parent.display()))?;
+    }
+    match fs::create_dir(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == ErrorKind::AlreadyExists && path.is_dir() => return Ok(()),
+        Err(error) => {
+            return Err(error).with_context(|| format!("create work dir {}", path.display()));
+        }
+    }
+    let absolute = path.canonicalize()?;
+    if absolute
+        .ancestors()
+        .skip(1)
+        .any(|root| root.join(".git").exists())
+    {
+        revayat_ingest::publish_input(
+            &path.join(".gitignore"),
+            b"# Revayat Novel work files\n*\n!.gitignore\n",
+        )
+        .context("ignore new work directory contents")?;
+    }
+    Ok(())
+}
+
+fn publish_book(path: &Path, book: &BookDocument) -> Result<()> {
     let _lock = BookLock::acquire(path)?;
+    use revayat_pipeline::editorial::{INTAKE_SOURCE_FILENAME, intake_source_identity};
+
+    let identity = (path.file_name() == Some(BOOK_FILENAME.as_ref()))
+        .then(|| -> Result<_> {
+            let receipt = path.with_file_name(INTAKE_SOURCE_FILENAME);
+            let bytes = serde_json::to_vec(&intake_source_identity(book)?)?;
+            match fs::read(&receipt) {
+                Ok(previous) if previous == bytes => {}
+                Ok(_) => bail!(
+                    "source identity differs in {}; use a new work directory",
+                    receipt.display()
+                ),
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(error)
+                        .with_context(|| format!("read source identity {}", receipt.display()));
+                }
+            }
+            Ok((receipt, bytes))
+        })
+        .transpose()?;
     revayat_ingest::publish_input(path, book.to_json()?.as_bytes())
         .context("could not publish book safely; use a new work directory")?;
+    if let Some((receipt, bytes)) = identity {
+        revayat_ingest::publish_input(&receipt, &bytes).context("publish source identity")?;
+    }
     Ok(())
+}
+
+fn html_chapters(
+    entries: impl Iterator<Item = std::io::Result<PathBuf>>,
+    directory: &Path,
+) -> Result<Vec<PathBuf>> {
+    let mut files = entries
+        .collect::<std::io::Result<Vec<_>>>()
+        .with_context(|| format!("enumerate directory {}", directory.display()))?;
+    files.retain(|path| {
+        path.extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"))
+    });
+    files.sort();
+    if files.is_empty() {
+        bail!("no .html/.htm files found in {}", directory.display());
+    }
+    Ok(files)
 }
 
 pub fn run_extract(args: ExtractArgs) -> Result<u8> {
@@ -142,27 +234,16 @@ pub fn run_extract(args: ExtractArgs) -> Result<u8> {
     {
         bail!("reviewed OCR requires a PDF source");
     }
-    fs::create_dir_all(&args.out)
-        .with_context(|| format!("create work dir {}", args.out.display()))?;
+    prepare_work_dir(&args.out)?;
     let assets_dir = args.out.join("assets");
     fs::create_dir_all(&assets_dir)
         .with_context(|| format!("create assets dir {}", assets_dir.display()))?;
 
     let mut book: BookDocument = if args.input.is_dir() {
-        let mut files: Vec<PathBuf> = fs::read_dir(&args.input)
+        let entries = fs::read_dir(&args.input)
             .with_context(|| format!("read directory {}", args.input.display()))?
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| {
-                p.extension()
-                    .and_then(|ext| ext.to_str())
-                    .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "html" | "htm"))
-            })
-            .collect();
-        files.sort();
-        if files.is_empty() {
-            bail!("no .html/.htm files found in {}", args.input.display());
-        }
-        import_html_files(&files, &assets_dir)?
+            .map(|entry| entry.map(|entry| entry.path()));
+        import_html_files(&html_chapters(entries, &args.input)?, &assets_dir)?
     } else {
         let ext = args
             .input
@@ -222,12 +303,16 @@ pub fn run_extract(args: ExtractArgs) -> Result<u8> {
 }
 
 pub fn run_web_import(args: WebImportArgs) -> Result<u8> {
-    fs::create_dir_all(&args.out)
-        .with_context(|| format!("create work dir {}", args.out.display()))?;
+    prepare_work_dir(&args.out)?;
     let assets_dir = args.out.join("assets");
     fs::create_dir_all(&assets_dir)
         .with_context(|| format!("create assets dir {}", assets_dir.display()))?;
-    let book = import_url(&args.url, &assets_dir, args.timeout)?;
+    let book = import_url_snapshot(
+        &args.url,
+        &args.out,
+        args.timeout,
+        &args.allowed_image_hosts,
+    )?;
     let book_path = args.out.join(BOOK_FILENAME);
     publish_book(&book_path, &book)?;
 
@@ -297,21 +382,33 @@ pub fn run_clean_scan(cmd: CleanScanCmd) -> Result<u8> {
 }
 
 pub fn run_ocr_sidecar(args: OcrSidecarArgs) -> Result<u8> {
-    fs::create_dir_all(&args.out)
-        .with_context(|| format!("create work dir {}", args.out.display()))?;
+    prepare_work_dir(&args.out)?;
 
     if let Some(mineru_path) = &args.mineru {
         let assets_dir = args.out.join("assets");
-        fs::create_dir_all(&assets_dir)
-            .with_context(|| format!("create assets dir {}", assets_dir.display()))?;
-        let book = import_mineru_with_assets(mineru_path, &assets_dir)?;
-        let book_path = args.out.join(BOOK_FILENAME);
+        if assets_dir.exists() && !assets_dir.is_dir() {
+            bail!(
+                "create assets dir {}: path is not a directory",
+                assets_dir.display()
+            );
+        }
+        let (book, book_path, reviewable) = if let Some(map) = &args.mineru_page_map {
+            let book = import_mineru_with_source(mineru_path, &args.input, map, &args.out)?;
+            (book, args.out.join(BOOK_FILENAME), true)
+        } else {
+            if args.out.join(BOOK_FILENAME).exists() {
+                bail!("use a separate output directory for exploratory MinerU conversion");
+            }
+            let book = import_mineru_with_assets(mineru_path, &assets_dir)?;
+            (book, args.out.join("mineru-intermediate.json"), false)
+        };
         publish_book(&book_path, &book)?;
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "mode": "mineru",
                 "book_path": book_path,
+                "reviewable": reviewable,
                 "chapters": book.chapters.len(),
                 "assets": book.assets.len(),
             }))?
@@ -376,6 +473,7 @@ pub fn run_ocr_sidecar(args: OcrSidecarArgs) -> Result<u8> {
 
     let mut pages = Vec::with_capacity(image_paths.len());
     let mut layout = Vec::with_capacity(image_paths.len());
+    let mut remaining = revayat_ingest::MAX_OCR_BYTES;
     for (number, image_path, basis) in &image_paths {
         let raster_sha256 = revayat_core::sha256_file(image_path)?;
         let mut page = run_tesseract_tsv(image_path, &args.lang, 120)?;
@@ -392,6 +490,7 @@ pub fn run_ocr_sidecar(args: OcrSidecarArgs) -> Result<u8> {
                     .replace('\\', "/"),
             );
         }
+        revayat_ingest::charge_ocr_sidecar(&mut remaining, &(&page, &analysis))?;
         layout.push(analysis);
         pages.push(page);
     }
@@ -400,7 +499,7 @@ pub fn run_ocr_sidecar(args: OcrSidecarArgs) -> Result<u8> {
     }
 
     let sidecar_path = args.out.join("ocr_sidecar.json");
-    let encoded = serde_json::to_string_pretty(&serde_json::json!({
+    let sidecar = serde_json::json!({
         "schema": "revayat-novel/ocr-sidecar@2",
         "recognition": "tesseract-tsv",
         "source_sha256": source_sha256,
@@ -408,8 +507,8 @@ pub fn run_ocr_sidecar(args: OcrSidecarArgs) -> Result<u8> {
         "raster_dpi": is_pdf.then_some(args.dpi),
         "pages": pages,
         "layout": layout,
-    }))?;
-    revayat_ingest::publish_input(&sidecar_path, encoded.as_bytes())
+    });
+    revayat_ingest::publish_ocr_sidecar(&sidecar_path, &sidecar, revayat_ingest::MAX_OCR_BYTES)
         .with_context(|| format!("write {}", sidecar_path.display()))?;
 
     if args.json {
@@ -431,7 +530,7 @@ pub fn run_ocr_sidecar(args: OcrSidecarArgs) -> Result<u8> {
 }
 
 fn read_plain_text(path: &std::path::Path) -> Result<BookDocument> {
-    let raw = fs::read_to_string(path)
+    let raw = revayat_ingest::read_utf8_text(path)
         .with_context(|| format!("read UTF-8 text file {}", path.display()))?;
     let title = path
         .file_stem()
@@ -474,4 +573,26 @@ fn read_plain_text(path: &std::path::Path) -> Result<BookDocument> {
         footnotes: Vec::new(),
         assets: Vec::new(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chapter_enumeration_case() {
+        let Err(error) = html_chapters(
+            [
+                Ok(PathBuf::from("a.html")),
+                Err(std::io::Error::other("entry unreadable")),
+                Ok(PathBuf::from("b.html")),
+            ]
+            .into_iter(),
+            Path::new("chapters"),
+        ) else {
+            panic!("enumeration must fail before import");
+        };
+        assert!(format!("{error:#}").contains("entry unreadable"));
+        assert!(error.to_string().contains("chapters"));
+    }
 }

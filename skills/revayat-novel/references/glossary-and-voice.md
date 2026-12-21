@@ -172,15 +172,23 @@ it reads more precisely in the target language.
 
 ## Adding to the glossary mid-run
 
-Sub-agents will meet names that were not in the initial scan. When one reports
-a new name, add the entry and re-run `scan` (it preserves existing entries and
-only appends), then refresh frequencies:
+When a reviewer finds a new name, scan the current work and review the candidates
+before changing the glossary. The scan leaves the glossary file untouched.
 
-Use `revayat-novel glossary count` for the current book and glossary. Run `revayat-novel glossary count --help` for the installed binary's path options.
+```sh
+revayat-novel glossary scan <work> --min-count 2 --json
+revayat-novel glossary terms-for --glossary <proposed.json> <excerpt.txt>
+revayat-novel glossary count <work> --glossary <proposed.json>
+revayat-novel glossary check <work> --glossary <proposed.json> --json
+```
 
-Chunks already translated are not re-translated automatically. Decide whether
-the new name appeared earlier in the book; if it did, re-run those chunks.
-`qa check --glossary` will tell you where a locked name is missing.
+Frequency counts use the original text, including table cells, captions, and notes. Count from a fresh extraction or a work directory with verified original worksheets. Write changed counts to a separate glossary when worksheets already bind the current file.
+
+Review the proposed entries and approve the locked renderings before adopting
+the new glossary. Revisit earlier chapters where an affected term occurs. A
+change to a glossary, voice file or context option bound to a request requires
+fresh worksheets and fresh bound replies. Keep the previous glossary and
+request records with the revision that used them.
 
 ### Preserve the retained introduction's typography
 

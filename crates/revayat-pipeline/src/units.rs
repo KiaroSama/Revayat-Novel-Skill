@@ -50,26 +50,42 @@ pub(crate) fn block_unit(
 }
 
 pub(crate) fn runs_markup(runs: &[TextRun]) -> String {
-    render_spans(
-        &runs
-            .iter()
-            .flat_map(|run| {
-                let span = InlineSpan {
-                    text: run.text.clone(),
-                    bold: run.bold,
-                    italic: run.italic,
-                    verbatim: run.verbatim,
-                    ..Default::default()
-                };
-                let note = run.footnote_ref.as_ref().map(|id| InlineSpan {
-                    text: String::new(),
-                    footnote: Some(id.clone()),
-                    ..span.clone()
-                });
-                std::iter::once(span).chain(note)
-            })
-            .collect::<Vec<_>>(),
-    )
+    let mut spans = runs
+        .iter()
+        .flat_map(|run| {
+            let span = InlineSpan {
+                text: run.text.clone(),
+                bold: run.bold,
+                italic: run.italic,
+                verbatim: run.verbatim,
+                ..Default::default()
+            };
+            let note = run.footnote_ref.as_ref().map(|id| InlineSpan {
+                text: String::new(),
+                footnote: Some(id.clone()),
+                ..span.clone()
+            });
+            std::iter::once(span)
+                .filter(|span| !span.text.is_empty() || span.verbatim)
+                .chain(note)
+        })
+        .collect::<Vec<_>>();
+    let legacy = render_spans(&spans);
+    if runs.iter().any(protected_metadata) && parse_markup(&legacy) != spans {
+        for (index, span) in spans.iter_mut().enumerate() {
+            span.protected_run = Some(index + 1);
+        }
+        return render_spans(&spans);
+    }
+    legacy
+}
+
+fn protected_metadata(run: &TextRun) -> bool {
+    run.underline
+        || run.strikethrough
+        || run.superscript
+        || run.subscript
+        || run.hyperlink.is_some()
 }
 
 pub(crate) fn walk(blocks: &[Block], visit: &mut impl FnMut(&Block)) {
@@ -145,12 +161,28 @@ pub(crate) fn safe_id(id: &str) -> bool {
 }
 
 pub(crate) fn check_preservation(id: &str, before: &str, after: &str) -> Result<(), PipelineError> {
-    if after.trim().is_empty()
-        || parse_markup(after)
-            .iter()
-            .all(|span| span.text.trim().is_empty())
-    {
+    let source_spans = parse_markup(before);
+    let target_spans = parse_markup(after);
+    if after.trim().is_empty() || target_spans.iter().all(|span| span.text.trim().is_empty()) {
         return Err(PipelineError::Worksheet(format!("blank answer for {id}")));
+    }
+    fn protected(
+        spans: &[InlineSpan],
+    ) -> impl Iterator<Item = (usize, bool, bool, bool, Option<&str>)> {
+        spans.iter().filter_map(|span| {
+            Some((
+                span.protected_run?,
+                span.bold,
+                span.italic,
+                span.verbatim,
+                span.footnote.as_deref(),
+            ))
+        })
+    }
+    if protected(&source_spans).ne(protected(&target_spans)) {
+        return Err(PipelineError::Worksheet(format!(
+            "protected run formatting changed in {id}"
+        )));
     }
     if emphasis_signature(before) != emphasis_signature(after) {
         return Err(PipelineError::Worksheet(format!(
@@ -267,29 +299,38 @@ pub(crate) fn target_runs(
         run.footnote_ref = span.footnote;
         run
     };
-    let metadata = |run: &TextRun| {
-        (
-            run.underline,
-            run.strikethrough,
-            run.superscript,
-            run.subscript,
-            run.hyperlink.is_some(),
-        )
-    };
-    let protected = source
-        .iter()
-        .any(|run| metadata(run) != (false, false, false, false, false));
-    if !protected {
+    if !source.iter().any(protected_metadata) {
         return Ok(spans.into_iter().map(|span| to_run(span, None)).collect());
     }
     let template: Vec<_> = source
         .iter()
         .flat_map(|run| {
             std::iter::once(run)
-                .filter(|r| !r.text.is_empty())
+                .filter(|r| !r.text.is_empty() || r.verbatim)
                 .chain(std::iter::once(run).filter(|r| r.footnote_ref.is_some()))
         })
         .collect();
+    if spans.iter().any(|span| span.protected_run.is_some()) {
+        return spans
+            .into_iter()
+            .map(|span| {
+                let owner = match span.protected_run {
+                    Some(index) if index > 0 => template.get(index - 1).copied(),
+                    None if span.footnote.is_some() => return Ok(to_run(span, None)),
+                    _ => None,
+                };
+                let owner = owner
+                    .filter(|owner| (span.bold, span.italic) == (owner.bold, owner.italic))
+                    .filter(|_| !span.text.is_empty() || span.footnote.is_some() || span.verbatim)
+                    .ok_or_else(|| {
+                        PipelineError::Worksheet(format!(
+                            "cannot map protected run formatting in {id}"
+                        ))
+                    })?;
+                Ok(to_run(span, Some(owner)))
+            })
+            .collect();
+    }
     if spans.len() != template.len()
         || spans
             .iter()

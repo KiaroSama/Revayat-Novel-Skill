@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     PipelineError,
     chunk::{self, Worksheet},
-    storage,
+    page_jobs, storage,
     units::{check_preservation, replace_text, source_units},
 };
 
@@ -22,13 +22,15 @@ pub struct MergeReport {
     pub translator_notes: usize,
 }
 
-type NoteNumbers = BTreeMap<String, BTreeMap<String, u32>>;
+pub(crate) type NoteNumbers = BTreeMap<String, BTreeMap<String, u32>>;
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ChunkRevision {
     revision: String,
     note_numbers: NoteNumbers,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    edits: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -129,7 +131,38 @@ pub fn adopt_translator_notes(
     sheet: &Worksheet,
     reply: &Worksheet,
 ) -> Result<(Vec<Footnote>, BTreeMap<String, String>), PipelineError> {
-    adopt_notes(book, sheet, reply, &mut NoteNumbers::new())
+    adopt_notes(book, sheet, reply, &mut NoteNumbers::new(), &mut None)
+}
+
+struct NoteInventory {
+    locations: BTreeMap<String, Option<String>>,
+    ids: BTreeSet<String>,
+    last_number: u32,
+}
+
+impl NoteInventory {
+    fn new(book: &BookDocument, note_numbers: &NoteNumbers) -> Result<Self, PipelineError> {
+        #[cfg(test)]
+        NOTE_INVENTORIES.with(|count| count.set(count.get() + 1));
+        Ok(Self {
+            locations: source_units(book)?
+                .into_iter()
+                .map(|unit| (unit.id, unit.chapter))
+                .collect(),
+            ids: book.footnotes.iter().map(|note| note.id.clone()).collect(),
+            last_number: book
+                .footnotes
+                .iter()
+                .map(|note| note.number)
+                .chain(
+                    note_numbers
+                        .values()
+                        .flat_map(|sheet| sheet.values().copied()),
+                )
+                .max()
+                .unwrap_or_default(),
+        })
+    }
 }
 
 fn adopt_notes(
@@ -137,56 +170,53 @@ fn adopt_notes(
     sheet: &Worksheet,
     reply: &Worksheet,
     note_numbers: &mut NoteNumbers,
+    inventory: &mut Option<NoteInventory>,
 ) -> Result<(Vec<Footnote>, BTreeMap<String, String>), PipelineError> {
     validate_reply(sheet, reply)?;
-    let source = source_units(book)?;
-    let owners: BTreeSet<_> = source.iter().map(|unit| unit.id.as_str()).collect();
-    let locations: BTreeMap<_, _> = source
-        .iter()
-        .map(|unit| (unit.id.as_str(), unit.chapter.as_deref()))
-        .collect();
+    if reply.units.len() == sheet.units.len() {
+        note_numbers.entry(sheet.id.clone()).or_default();
+        return Ok((Vec::new(), BTreeMap::new()));
+    }
+    let inventory = match inventory {
+        Some(inventory) => inventory,
+        None => inventory.insert(NoteInventory::new(book, note_numbers)?),
+    };
     let mut notes = Vec::new();
     let mut mapping = BTreeMap::new();
-    let mut number = book
-        .footnotes
-        .iter()
-        .map(|note| note.number)
-        .chain(
-            note_numbers
-                .values()
-                .flat_map(|sheet| sheet.values().copied()),
-        )
-        .max()
-        .unwrap_or_default();
-    let ids = book
-        .footnotes
-        .iter()
-        .map(|note| note.id.as_str())
-        .collect::<BTreeSet<_>>();
     let owned = note_numbers.entry(sheet.id.clone()).or_default();
     for item in &reply.units[sheet.units.len()..] {
         let anchor = reply.units[..sheet.units.len()]
             .iter()
             .find(|unit| footnote_refs_with_local(&unit.text, true).contains(&item.id))
             .ok_or_else(|| PipelineError::Worksheet(format!("missing anchor for {}", item.id)))?;
-        let owner = stable_id(&anchor.id, &owners);
-        let chapter = locations.get(owner).copied().flatten().ok_or_else(|| {
-            PipelineError::Worksheet(format!("footnote {} has no chapter", item.id))
-        })?;
+        let owner = if inventory.locations.contains_key(&anchor.id) {
+            anchor.id.as_str()
+        } else {
+            base_of(&anchor.id)
+        };
+        let chapter = inventory
+            .locations
+            .get(owner)
+            .and_then(Option::as_deref)
+            .ok_or_else(|| {
+                PipelineError::Worksheet(format!("footnote {} has no chapter", item.id))
+            })?;
         let assigned = if let Some(&known) = owned.get(&item.id) {
             known
         } else {
             loop {
-                number = number.checked_add(1).ok_or_else(|| {
+                inventory.last_number = inventory.last_number.checked_add(1).ok_or_else(|| {
                     PipelineError::Worksheet("footnote numbering overflow".into())
                 })?;
-                if !ids.contains(format!("fn{number:04}").as_str()) {
+                let number = inventory.last_number;
+                if !inventory.ids.contains(format!("fn{number:04}").as_str()) {
                     owned.insert(item.id.clone(), number);
                     break number;
                 }
             }
         };
         let id = format!("fn{assigned:04}");
+        inventory.ids.insert(id.clone());
         let runs = parse_markup(&item.text)
             .into_iter()
             .map(|span| TextRun {
@@ -215,6 +245,11 @@ fn adopt_notes(
         mapping.insert(item.id.clone(), id);
     }
     Ok((notes, mapping))
+}
+
+#[cfg(test)]
+thread_local! {
+    static NOTE_INVENTORIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 pub fn rejoin_units(
@@ -342,22 +377,16 @@ pub fn apply_units(
     })
 }
 
-pub(crate) fn apply_replies(
-    book: &mut BookDocument,
-    answers: Vec<(Worksheet, Worksheet)>,
-) -> Result<MergeReport, PipelineError> {
-    apply_replies_with_notes(book, answers, &mut NoteNumbers::new())
-}
-
-fn apply_replies_with_notes(
+pub(crate) fn apply_replies_with_notes(
     book: &mut BookDocument,
     mut answers: Vec<(Worksheet, Worksheet)>,
     note_numbers: &mut NoteNumbers,
 ) -> Result<MergeReport, PipelineError> {
     let mut candidate = book.clone();
     let mut count = 0;
+    let mut inventory = None;
     for (sheet, reply) in &mut answers {
-        let (notes, mapping) = adopt_notes(&candidate, sheet, reply, note_numbers)?;
+        let (notes, mapping) = adopt_notes(book, sheet, reply, note_numbers, &mut inventory)?;
         for target in reply.units.iter_mut().take(sheet.units.len()) {
             target.text = rewrite_footnote_refs(&target.text, &mapping);
         }
@@ -394,10 +423,90 @@ fn chunk_revision(
         Err(PipelineError::Missing(_)) if book == source => Ok(ChunkRevision {
             revision: current,
             note_numbers: NoteNumbers::new(),
+            edits: BTreeMap::new(),
         }),
         Err(PipelineError::Missing(_)) => Err(PipelineError::Stale(receipt_path.into())),
         Err(error) => Err(error),
     }
+}
+
+pub(crate) fn bind_editorial_changes(
+    work: &Path,
+    before: &BookDocument,
+    book: &BookDocument,
+) -> Result<(), PipelineError> {
+    let dir = chunk::resolve_chunk_dir(work, None)?;
+    let path = dir.join("merge-revisions.json");
+    match storage::read(&path) {
+        Ok(_) => {}
+        Err(PipelineError::Missing(_)) => return Ok(()),
+        Err(error) => return Err(error),
+    }
+    let source = chunk::load_original_source(before, &dir)?;
+    let manifest = chunk::load_current(&source, &dir)?;
+    let previous = chunk_revision(before, &source, &manifest, &path)?;
+    let mut edits = previous.edits.clone();
+    let originals = source_units(before)?
+        .into_iter()
+        .map(|unit| (unit.id, unit.text))
+        .collect::<BTreeMap<_, _>>();
+    let updated = source_units(book)?;
+    let mut changed = BTreeSet::new();
+    for unit in &updated {
+        let old = originals
+            .get(&unit.id)
+            .ok_or_else(|| PipelineError::Stale(path.clone()))?;
+        if *old != unit.text {
+            changed.insert(unit.id.as_str());
+            let raw = edits.entry(unit.id.clone()).or_insert_with(|| old.clone());
+            if *raw == unit.text {
+                edits.remove(&unit.id);
+            }
+        }
+    }
+    let mut exact = before.clone();
+    page_jobs::copy_owned_units(&mut exact, book, &changed)?;
+    if exact != *book {
+        return Err(PipelineError::Workflow(
+            "editorial changes must belong to identified chunk units".into(),
+        ));
+    }
+    let after = ChunkRevision {
+        revision: published_digest(book)?,
+        note_numbers: previous.note_numbers.clone(),
+        edits,
+    };
+    storage::write_json(
+        &path,
+        &ChunkReceipt {
+            source: manifest.revision,
+            before: previous,
+            after,
+        },
+    )
+}
+
+fn preserve_editorial_changes(
+    candidate: &mut BookDocument,
+    approved: &BookDocument,
+    edits: &BTreeMap<String, String>,
+) -> Result<(), PipelineError> {
+    if edits.is_empty() {
+        return Ok(());
+    }
+    let units: BTreeMap<_, _> = source_units(candidate)?
+        .into_iter()
+        .map(|unit| (unit.id, unit.text))
+        .collect();
+    for (id, baseline) in edits {
+        if units.get(id) != Some(baseline) {
+            return Err(PipelineError::Workflow(format!(
+                "reply conflicts with an authorized editorial edit in {id}"
+            )));
+        }
+    }
+    let ids = edits.keys().map(String::as_str).collect();
+    page_jobs::copy_owned_units(candidate, approved, &ids)
 }
 
 pub(crate) fn check_chunk_candidate(
@@ -407,17 +516,31 @@ pub(crate) fn check_chunk_candidate(
     dir: &Path,
     answers: Option<Vec<(Worksheet, Worksheet)>>,
 ) -> Result<bool, PipelineError> {
-    let mut before = chunk_revision(book, source, manifest, &dir.join("merge-revisions.json"))?;
     let Some(answers) = answers else {
+        chunk_revision(book, source, manifest, &dir.join("merge-revisions.json"))?;
         return Ok(false);
     };
-    let mut candidate = source.clone();
-    apply_replies_with_notes(&mut candidate, answers, &mut before.note_numbers)?;
+    let (candidate, _) = replay_chunk(book, source, manifest, dir, answers)?;
     Ok(&candidate == book && book != source)
 }
 
+pub(crate) fn replay_chunk(
+    book: &BookDocument,
+    source: &BookDocument,
+    manifest: &chunk::WorksheetManifest,
+    dir: &Path,
+    answers: Vec<(Worksheet, Worksheet)>,
+) -> Result<(BookDocument, MergeReport), PipelineError> {
+    let mut before = chunk_revision(book, source, manifest, &dir.join("merge-revisions.json"))?;
+    let mut candidate = source.clone();
+    let report = apply_replies_with_notes(&mut candidate, answers, &mut before.note_numbers)?;
+    preserve_editorial_changes(&mut candidate, book, &before.edits)?;
+    Ok((candidate, report))
+}
+
 pub fn merge_work_dir(work_dir: &Path) -> Result<MergeReport, PipelineError> {
-    let dir = work_dir.join(chunk::CHUNKS_DIR);
+    let _locator = chunk::lock_work_chunks(work_dir)?;
+    let dir = chunk::resolve_chunk_dir(work_dir, None)?;
     let path = dir.join(chunk::MANIFEST_FILENAME);
     let receipt_path = dir.join("merge-revisions.json");
     let _guard = revayat_core::BookLock::acquire(&path)?;
@@ -435,12 +558,14 @@ pub fn merge_work_dir(work_dir: &Path) -> Result<MergeReport, PipelineError> {
             .collect::<Result<_, PipelineError>>()?;
         let mut note_numbers = before.note_numbers.clone();
         let report = apply_replies_with_notes(&mut source, replies, &mut note_numbers)?;
+        preserve_editorial_changes(&mut source, book, &before.edits)?;
         if *book == source {
             return Ok(MergeReport::default());
         }
         let after = ChunkRevision {
             revision: published_digest(&source)?,
             note_numbers,
+            edits: before.edits.clone(),
         };
         storage::write_json(
             &receipt_path,
@@ -453,4 +578,66 @@ pub fn merge_work_dir(work_dir: &Path) -> Result<MergeReport, PipelineError> {
         *book = source;
         Ok(report)
     })
+}
+
+#[cfg(test)]
+mod ownership_index_tests {
+    use super::*;
+    use crate::chunk::WorksheetUnit;
+    use revayat_core::{Chapter, SourceFormat, sha256_bytes};
+
+    #[test]
+    fn merge_index_counts_inventory_builds() -> Result<(), Box<dyn std::error::Error>> {
+        for with_notes in [false, true] {
+            let mut book =
+                BookDocument::new(SourceFormat::Text, sha256_bytes(b"fixture"), "Book", "en");
+            book.chapters.push(Chapter {
+                id: "owned".into(),
+                index: 1,
+                blocks: (0..4)
+                    .map(|index| Block::Heading {
+                        id: format!("text{index}"),
+                        level: 1,
+                        runs: vec![TextRun {
+                            text: "Original heading.".into(),
+                            ..Default::default()
+                        }],
+                    })
+                    .collect(),
+                ..Default::default()
+            });
+            let answers = (0..4)
+                .map(|index| {
+                    let sheet = Worksheet {
+                        id: format!("sheet{index}"),
+                        request: "sheet1:fixture".into(),
+                        context: None,
+                        units: vec![WorksheetUnit {
+                            id: format!("text{index}"),
+                            kind: PublishedKind::Heading,
+                            text: "Original heading.".into(),
+                        }],
+                    };
+                    let mut reply = sheet.clone();
+                    reply.units[0].text = "نامه رسید.".into();
+                    if with_notes {
+                        reply.units[0].text.push_str("[[fn:tr-local]]");
+                        reply.units.push(WorksheetUnit {
+                            id: "tr-local".into(),
+                            kind: PublishedKind::Footnote,
+                            text: "توضیح".into(),
+                        });
+                    }
+                    (sheet, reply)
+                })
+                .collect();
+            NOTE_INVENTORIES.with(|count| count.set(0));
+            apply_replies_with_notes(&mut book, answers, &mut NoteNumbers::new())?;
+            assert_eq!(
+                NOTE_INVENTORIES.with(std::cell::Cell::get),
+                usize::from(with_notes)
+            );
+        }
+        Ok(())
+    }
 }

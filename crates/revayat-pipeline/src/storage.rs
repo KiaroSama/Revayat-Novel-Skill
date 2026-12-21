@@ -1,10 +1,6 @@
-use std::{
-    fs,
-    io::{ErrorKind, Write},
-    path::Path,
-};
+use std::{fs, io::ErrorKind, path::Path};
 
-use revayat_core::{BookDocument, CoreError, update_book};
+use revayat_core::{BookDocument, CoreError, atomic_write, update_book};
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{PipelineError, error::io_error};
@@ -35,14 +31,14 @@ pub(crate) fn write(path: &Path, bytes: &[u8]) -> Result<(), PipelineError> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     create_dir(parent)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(parent)
-        .map_err(|err| io_error("create temporary file", parent, err))?;
-    tmp.write_all(bytes)
-        .and_then(|()| tmp.as_file().sync_all())
-        .map_err(|err| io_error("write", path, err))?;
-    tmp.persist(path)
-        .map_err(|err| io_error("replace", path, err.error))?;
-    Ok(())
+    atomic_write(path, bytes).map_err(|error| match error {
+        CoreError::Io {
+            operation,
+            path,
+            source,
+        } => io_error(operation, &path, source),
+        error => error.into(),
+    })
 }
 
 pub(crate) fn create_dir(path: &Path) -> Result<(), PipelineError> {

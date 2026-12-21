@@ -21,6 +21,114 @@ type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 struct Workspace(tempfile::TempDir);
 
 #[test]
+fn glossary_required_case() -> TestResult {
+    let w = Workspace::new(1, SourceFormat::Text)?;
+    fs::write(w.path("text.txt"), "A short book")?;
+    for command in [
+        &[
+            "glossary",
+            "terms-for",
+            "--glossary",
+            "absent.json",
+            "text.txt",
+            "--json",
+        ][..],
+        &["glossary", "count", "work", "--glossary", "absent.json"],
+        &["glossary", "check", "work", "--glossary", "absent.json"],
+    ] {
+        w.refuses(command, "read glossary")?;
+        assert!(!w.path("absent.json").exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn glossary_required_control() -> TestResult {
+    let w = Workspace::new(1, SourceFormat::Text)?;
+    fs::write(w.path("text.txt"), "A short book")?;
+    w.chunks("work")?;
+    assert!(
+        revayat_persian::glossentry::load(&w.path("new.json"))?
+            .entries
+            .is_empty()
+    );
+    assert!(!w.path("new.json").exists());
+    revayat_persian::glossentry::save(&Glossary::default(), &w.path("new.json"))?;
+    for name in ["empty.json", "new.json"] {
+        if name == "empty.json" {
+            w.write(name, &Glossary::default())?;
+        }
+        let terms: Vec<Value> = w.ok(&[
+            "glossary",
+            "terms-for",
+            "--glossary",
+            name,
+            "text.txt",
+            "--json",
+        ])?;
+        assert!(terms.is_empty());
+        let findings: Vec<String> =
+            w.ok(&["glossary", "check", "work", "--glossary", name, "--json"])?;
+        assert!(findings.is_empty());
+        let output = w.run(&["glossary", "count", "work", "--glossary", name])?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            revayat_persian::glossentry::load(&w.path(name))?
+                .entries
+                .is_empty()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn source_locale_case() -> TestResult {
+    let w = Workspace(tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?);
+    fs::write(w.path("text.txt"), "物語")?;
+    let _: Value = w.ok(&["extract", "text.txt", "--out", "default", "--json"])?;
+    assert_eq!(load_book(w.path("default/book.json"))?.language, "en");
+    let help = w.run(&["extract", "--help"])?;
+    assert!(help.status.success());
+    assert!(String::from_utf8(help.stdout)?.contains("Plain text defaults to en"));
+    Ok(())
+}
+
+#[test]
+fn source_locale_control() -> TestResult {
+    let w = Workspace(tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?);
+    fs::write(w.path("text.md"), "物語")?;
+    for (tag, output) in [("ja", "japanese"), ("zh-Hant", "chinese")] {
+        let _: Value = w.ok(&[
+            "extract",
+            "text.md",
+            "--out",
+            output,
+            "--source-lang",
+            tag,
+            "--json",
+        ])?;
+        assert_eq!(load_book(w.path(output).join("book.json"))?.language, tag);
+    }
+    w.refuses(
+        &[
+            "extract",
+            "text.md",
+            "--out",
+            "invalid",
+            "--source-lang",
+            "ja--JP",
+        ],
+        "invalid source language",
+    )?;
+    assert!(!w.path("invalid").exists());
+    Ok(())
+}
+
+#[test]
 fn source_language_is_explicit_and_checked_before_writing() -> TestResult {
     let w = Workspace(tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?);
     fs::write(w.path("text.txt"), "故事")?;
@@ -212,6 +320,41 @@ fn chunk_cli_reports_bad_reply_and_preserves_the_current_book() -> TestResult {
 }
 
 #[test]
+fn custom_chunks_case() -> TestResult {
+    for path in ["work/assigned", "assigned"] {
+        let workspace = Workspace::new(1, SourceFormat::Text)?;
+        let plan: WorksheetManifest =
+            workspace.ok(&["chunk", "build", "work", "--out", path, "--json"])?;
+        workspace.answers(path, &plan.sheets, "علی نامه‌ای آورد.")?;
+        let status: ChunkStatus = workspace.ok(&["chunk", "status", "work", "--json"])?;
+        assert_eq!(status.answered, plan.sheets.len());
+        let _: Value = workspace.ok(&["merge", "work", "--json"])?;
+        let review: EditorialManifest = workspace.ok(&["meaning", "sheets", "work"])?;
+        assert!(review.units.iter().any(|unit| unit.id == "b1"));
+
+        let manifest = workspace.path(path).join("manifest.json");
+        let default = workspace.path("work/chunks");
+        fs::create_dir(&default)?;
+        fs::copy(&manifest, default.join("manifest.json"))?;
+        let before = fs::read(workspace.path("work/book.json"))?;
+        workspace.refuses(&["merge", "work", "--json"], "competing chunk")?;
+        assert_eq!(fs::read(workspace.path("work/book.json"))?, before);
+    }
+    Ok(())
+}
+
+#[test]
+fn custom_chunks_control() -> TestResult {
+    let workspace = Workspace::new(1, SourceFormat::Text)?;
+    let plan = workspace.translated("علی نامه‌ای آورد.")?;
+    let status: ChunkStatus = workspace.ok(&["chunk", "status", "work", "--json"])?;
+    assert_eq!(status.merged, plan.sheets.len());
+    let review: EditorialManifest = workspace.ok(&["meaning", "sheets", "work"])?;
+    assert!(review.units.iter().any(|unit| unit.id == "b1"));
+    Ok(())
+}
+
+#[test]
 fn editorial_cli_needs_current_meaning_and_complete_fluency_claims() -> TestResult {
     let workspace = Workspace::new(1, SourceFormat::Text)?;
     workspace.translated("علی نامه‌ای آورد.")?;
@@ -316,6 +459,76 @@ fn glossary_cli_compares_the_book_to_locked_source_terms_and_falint_keeps_style(
     assert!(run.bold);
     let repeated: Value = workspace.ok(&["falint", "fix", "work", "--json"])?;
     assert_eq!(repeated["changed_count"], 0);
+    Ok(())
+}
+
+#[test]
+fn termbase_guide_case() -> TestResult {
+    let w = Workspace::new(1, SourceFormat::Text)?;
+    let mut glossary = Glossary::default();
+    glossary.entries.push(GlossaryEntry {
+        locked: true,
+        target: "علی".into(),
+        ..revayat_persian::glossary::make_entry(1, "Ali", "person", 1, [])
+    });
+    w.write("work/glossary.json", &glossary)?;
+    let path = w.path("work/glossary.json");
+    let digest = revayat_core::sha256_file(&path)?;
+    for count in ["1", "2"] {
+        let _: Value = w.ok(&["glossary", "scan", "work", "--min-count", count, "--json"])?;
+        assert_eq!(revayat_core::sha256_file(&path)?, digest);
+    }
+    let guide = include_str!("../../../skills/revayat-novel/references/glossary-and-voice.md");
+    assert!(!guide.contains("`qa check --glossary`"));
+    for operation in [
+        "glossary scan",
+        "glossary count",
+        "glossary check",
+        "fresh worksheets",
+    ] {
+        assert!(guide.contains(operation), "missing {operation}");
+    }
+    Ok(())
+}
+
+#[test]
+fn termbase_guide_control() -> TestResult {
+    let w = Workspace::new(1, SourceFormat::Text)?;
+    let mut glossary = Glossary::default();
+    glossary.entries.push(GlossaryEntry {
+        locked: true,
+        target: "علی".into(),
+        ..revayat_persian::glossary::make_entry(1, "Ali", "person", 1, [])
+    });
+    w.write("terms.json", &glossary)?;
+    let initial: WorksheetManifest = w.ok(&[
+        "chunk",
+        "build",
+        "work",
+        "--glossary",
+        "terms.json",
+        "--json",
+    ])?;
+    w.answers("work/chunks", &initial.sheets, "رضا نامه آورد.")?;
+    let _: Value = w.ok(&["merge", "work", "--json"])?;
+    let locked = w.run(&[
+        "glossary",
+        "check",
+        "work",
+        "--glossary",
+        "terms.json",
+        "--json",
+    ])?;
+    assert_eq!(locked.status.code(), Some(1));
+    let report: Vec<String> = serde_json::from_slice(&locked.stdout)?;
+    assert!(report.iter().any(|finding| finding.contains("علی")));
+
+    glossary.entries[0].target = "الی".into();
+    w.write("terms.json", &glossary)?;
+    w.refuses(
+        &["merge", "work", "--json"],
+        "worksheet glossary, voice, or context options changed",
+    )?;
     Ok(())
 }
 
@@ -429,3 +642,9 @@ fn page_cli_refuses_stale_preview_and_missing_pdf_source() -> TestResult {
 
 #[path = "workflow_cli/commands.rs"]
 mod commands;
+
+#[path = "workflow_cli/chunk_edits.rs"]
+mod chunk_edits;
+
+#[path = "workflow_cli/glossary_count.rs"]
+mod glossary_count;

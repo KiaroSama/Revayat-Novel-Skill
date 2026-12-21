@@ -52,3 +52,147 @@ fn ghost_cleanup_preserves_opacity_and_dark_ink() {
     assert_eq!(image.get_pixel(1, 0).0, [25, 25, 25, 255]);
     assert_eq!(image.get_pixel(2, 0).0, [245, 245, 245, 0]);
 }
+
+#[test]
+fn gpu_tile_tests_case() {
+    let original = RgbaImage::from_fn(6, 1, |x, _| {
+        image::Rgba(match x {
+            0 => [245, 245, 245, 101],
+            1 => [20, 20, 20, 255],
+            2 => [241, 241, 241, 0],
+            3 => [120, 80, 80, 230],
+            4 => [239, 239, 239, 127],
+            _ => [240, 240, 240, 128],
+        })
+    });
+    let survey = || ScanSurvey {
+        width_px: 6,
+        height_px: 1,
+        dpi: None,
+        colored_fraction: 1.0 / 6.0,
+        cleaned: false,
+    };
+    let mut expected = original.clone();
+    let mut cpu = survey();
+    paint_with_device(&mut cpu, &mut expected, true, Some(240), 8, |_, _| None);
+    assert!(cpu.cleaned);
+    assert_eq!(expected.get_pixel(0, 0).0, [255, 255, 255, 101]);
+    assert_eq!(expected.get_pixel(4, 0).0, [239, 239, 239, 127]);
+    for failure in [0, 1, 3] {
+        let mut actual = original.clone();
+        let mut info = survey();
+        let mut calls = 0;
+        paint_with_device(&mut info, &mut actual, true, Some(240), 8, |input, mode| {
+            let slot = calls;
+            calls += 1;
+            assert_eq!(mode, 240);
+            if slot >= failure {
+                return None;
+            }
+            let expected_tile = &expected.as_raw()[slot * 8..slot * 8 + input.len()];
+            let changed = usize::from(input != expected_tile);
+            input.copy_from_slice(expected_tile);
+            Some(changed)
+        });
+        assert_eq!(calls, 3);
+        assert_eq!(
+            actual, expected,
+            "readback failure after {failure} successful tiles"
+        );
+        assert_eq!(info, cpu);
+    }
+}
+
+#[test]
+fn gpu_tile_tests_control() {
+    let composite = |tile: &mut [u8]| {
+        for pixel in tile.as_chunks_mut::<4>().0 {
+            let alpha = u32::from(pixel[3]);
+            for channel in &mut pixel[..3] {
+                *channel = ((u32::from(*channel) * alpha + 255 * (255 - alpha)) / 255) as u8;
+            }
+            pixel[3] = 255;
+        }
+    };
+    let source = [
+        20, 40, 60, 128, 10, 10, 10, 255, 100, 50, 40, 0, 239, 240, 241, 127,
+    ];
+    let mut expected = source;
+    composite(&mut expected);
+    for failure in [0, 1, 2] {
+        let mut actual = source;
+        let mut calls = 0;
+        let outcome = crate::compute::run_tiles(&mut actual, 8, |tile| {
+            let slot = calls;
+            calls += 1;
+            if slot == failure {
+                return None;
+            }
+            composite(tile);
+            Some(0)
+        });
+        assert_eq!(outcome.is_none(), failure < 2);
+        let committed = failure * 8;
+        assert_eq!(actual[..committed], expected[..committed]);
+        assert_eq!(actual[committed..], source[committed..]);
+        composite(&mut actual);
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
+fn scan_guide_case() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    let input = temp.path().join("page.png");
+    let original = RgbaImage::from_fn(100, 1, |x, _| {
+        image::Rgba(match x {
+            0 => [200, 40, 100, 255],
+            1 => [245, 245, 245, 96],
+            2 => [25, 25, 25, 255],
+            3 => [245, 245, 245, 0],
+            _ => [255; 4],
+        })
+    });
+    original.save(&input)?;
+    for (name, threshold, pale) in [("default", None, 255), ("raised", Some(250), 245)] {
+        let output = temp.path().join(format!("{name}.png"));
+        let report = clean(&input, &output, false, threshold)?;
+        assert!(report.cleaned);
+        assert_eq!(
+            image::guess_format(&std::fs::read(&output)?)?,
+            ImageFormat::Png
+        );
+        let rendered = image::open(&output)?.to_rgba8();
+        assert_eq!(rendered.get_pixel(0, 0).0, [255; 4]);
+        assert_eq!(rendered.get_pixel(1, 0).0, [pale, pale, pale, 96]);
+        for x in [2, 3] {
+            assert_eq!(rendered.get_pixel(x, 0), original.get_pixel(x, 0));
+        }
+    }
+    assert_eq!(image::open(input)?.to_rgba8(), original);
+    Ok(())
+}
+
+#[test]
+fn scan_guide_control() {
+    for (fraction, threshold) in [(0.0, None), (0.20, Some(240))] {
+        let mut info = ScanSurvey {
+            width_px: 5,
+            height_px: 1,
+            dpi: None,
+            colored_fraction: fraction,
+            cleaned: false,
+        };
+        let original = RgbaImage::from_fn(5, 1, |x, _| {
+            image::Rgba(match x {
+                0 if fraction > 0.0 => [200, 40, 100, 255],
+                1 => [25, 25, 25, 255],
+                _ => [245, 245, 245, 255],
+            })
+        });
+        let mut image = original.clone();
+        paint(&mut info, &mut image, false, threshold);
+        assert!(!info.cleaned);
+        assert_eq!(image, original);
+    }
+}

@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::{fs, io, path::Path};
+use std::{io, path::Path};
 use unicode_normalization::UnicodeNormalization;
+
+use crate::adjudicate;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -9,6 +11,8 @@ pub enum Error {
     Io(#[from] io::Error),
     #[error("invalid benchmark JSON: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("invalid benchmark: {0}")]
+    Invalid(String),
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq, Serialize)]
@@ -81,10 +85,15 @@ impl ScoreReport {
 }
 
 pub fn load_cases(path: Option<&Path>) -> Result<Benchmark, Error> {
-    match path {
-        Some(path) => Ok(serde_json::from_slice(&fs::read(path)?)?),
-        None => Ok(serde_json::from_str(super::CASES)?),
-    }
+    let (cases, _) = adjudicate::benchmark(path).map_err(|error| match error {
+        adjudicate::Error::Io(source) => Error::Io(source),
+        adjudicate::Error::Json(source) => Error::Json(source),
+        adjudicate::Error::Invalid(reason) => Error::Invalid(reason),
+    })?;
+    Ok(Benchmark {
+        schema: adjudicate::BENCHMARK_SCHEMA.to_owned(),
+        cases: serde_json::from_value(serde_json::Value::Array(cases))?,
+    })
 }
 
 pub fn normalise(text: &str) -> String {

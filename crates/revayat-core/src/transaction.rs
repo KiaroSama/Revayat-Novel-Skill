@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File, OpenOptions},
-    io::Write,
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
@@ -48,17 +48,52 @@ fn parent_dir(path: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
-pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
+/// Replace a file after writing and syncing its temporary contents.
+///
+/// On Unix, failure to sync the parent directory leaves the replacement visible
+/// with uncertain durability. Read the current file before retrying that error.
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
+    atomic_write_with(
+        path,
+        |file| file.write_all(bytes),
+        File::sync_all,
+        |parent| {
+            #[cfg(unix)]
+            {
+                File::open(parent)?.sync_all()
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = parent;
+                Ok(())
+            }
+        },
+    )
+}
+
+fn atomic_write_with(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+    sync_file: impl FnOnce(&File) -> io::Result<()>,
+    sync_parent: impl FnOnce(&Path) -> io::Result<()>,
+) -> Result<(), CoreError> {
     let parent = parent_dir(path);
     let mut temporary = tempfile::NamedTempFile::new_in(parent)
         .map_err(|error| io_error("create temporary file in", parent, error))?;
-    temporary
-        .write_all(bytes)
-        .and_then(|()| temporary.as_file().sync_all())
-        .map_err(|error| io_error("write and sync temporary file for", path, error))?;
+    write(temporary.as_file_mut())
+        .map_err(|error| io_error("write temporary file for", path, error))?;
+    sync_file(temporary.as_file())
+        .map_err(|error| io_error("sync temporary file for", path, error))?;
     temporary
         .persist(path)
         .map_err(|error| io_error("replace", path, error.error))?;
+    sync_parent(parent).map_err(|error| {
+        io_error(
+            "replacement visible but parent sync failed for",
+            path,
+            error,
+        )
+    })?;
     Ok(())
 }
 
@@ -102,4 +137,58 @@ pub fn update_book<T>(
         atomic_write(path, updated.as_bytes())?;
     }
     Ok(output)
+}
+
+#[cfg(test)]
+mod atomic_write_tests {
+    use super::*;
+
+    #[test]
+    fn atomic_writers_distinguish_prepublication_and_postpublication_failures()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let work = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+        let path = work.path().join("document");
+        for (phase, expected, visible) in [
+            ("write", "write temporary file for", b"prior".as_slice()),
+            ("sync", "sync temporary file for", b"prior".as_slice()),
+            (
+                "parent",
+                "replacement visible but parent sync failed for",
+                b"new".as_slice(),
+            ),
+        ] {
+            fs::write(&path, b"prior")?;
+            let fault = || Err(io::Error::other("synthetic write interruption"));
+            let result = atomic_write_with(
+                &path,
+                |file| {
+                    file.write_all(b"new")?;
+                    if phase == "write" {
+                        return fault();
+                    }
+                    Ok(())
+                },
+                |file| {
+                    if phase == "sync" {
+                        fault()
+                    } else {
+                        file.sync_all()
+                    }
+                },
+                |_| {
+                    assert_eq!(fs::read(&path)?, b"new");
+                    if phase == "parent" {
+                        return fault();
+                    }
+                    Ok(())
+                },
+            );
+            assert!(
+                matches!(result, Err(CoreError::Io { operation, .. }) if operation == expected)
+            );
+            assert_eq!(fs::read(&path)?, visible);
+            assert_eq!(fs::read_dir(work.path())?.count(), 1);
+        }
+        Ok(())
+    }
 }

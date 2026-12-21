@@ -1,12 +1,11 @@
 //! Glossary storage and candidate extraction.
 use indexmap::IndexMap;
 use regex::Regex;
-use revayat_core::plain_text;
+use revayat_core::{CoreError, atomic_write, plain_text};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeSet, HashSet},
-    fs,
-    io::{self, Write},
+    fs, io,
     path::Path,
     sync::LazyLock,
 };
@@ -125,43 +124,69 @@ pub enum Error {
     Json(#[from] serde_json::Error),
     #[error("unsupported glossary schema: {0}")]
     Schema(String),
+    #[error("invalid glossary entry {0}: {1}")]
+    InvalidEntry(usize, &'static str),
     #[error("duplicate glossary ID: {0}")]
     DuplicateId(String),
     #[error("glossary ID space exhausted")]
     IdExhausted,
     #[error("glossary pattern failed: {0}")]
     Regex(#[from] regex::Error),
+    #[error("glossary prose check failed: {0}")]
+    Prose(#[from] fancy_regex::Error),
 }
 
 pub fn new_glossary() -> Glossary {
     Glossary::default()
 }
 
-pub fn load(path: &Path) -> Result<Glossary, Error> {
-    let data = match fs::read(path) {
-        Ok(data) => data,
-        Err(e) if e.kind() == io::ErrorKind::NotFound && !path.exists() => {
-            return Ok(new_glossary());
-        }
-        Err(e) => return Err(e.into()),
-    };
-    let glossary: Glossary = serde_json::from_slice(&data)?;
+pub fn validate(glossary: &Glossary) -> Result<(), Error> {
     if glossary.schema != SCHEMA {
-        return Err(Error::Schema(glossary.schema));
+        return Err(Error::Schema(glossary.schema.clone()));
     }
+    let mut ids = HashSet::new();
+    for (index, entry) in glossary.entries.iter().enumerate() {
+        if entry.id.trim().is_empty() {
+            return Err(Error::InvalidEntry(index + 1, "blank ID"));
+        }
+        if !ids.insert(entry.id.as_str()) {
+            return Err(Error::DuplicateId(entry.id.clone()));
+        }
+        if entry.locked && (entry.source.trim().is_empty() || canonical(entry).is_empty()) {
+            return Err(Error::InvalidEntry(
+                index + 1,
+                "locked terms require a source and rendering",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn load(path: &Path) -> Result<Glossary, Error> {
+    match load_existing(path) {
+        Err(Error::Io(error)) if error.kind() == io::ErrorKind::NotFound && !path.exists() => {
+            Ok(new_glossary())
+        }
+        result => result,
+    }
+}
+
+pub fn load_existing(path: &Path) -> Result<Glossary, Error> {
+    let glossary: Glossary = serde_json::from_slice(&fs::read(path)?)?;
+    validate(&glossary)?;
     Ok(glossary)
 }
 
 pub fn save(glossary: &Glossary, path: &Path) -> Result<(), Error> {
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-    serde_json::to_writer_pretty(tmp.as_file_mut(), glossary)?;
-    tmp.write_all(b"\n")?;
-    tmp.as_file().sync_all()?;
-    tmp.persist(path).map_err(|e| e.error)?;
+    let mut bytes = serde_json::to_vec_pretty(glossary)?;
+    bytes.push(b'\n');
+    atomic_write(path, &bytes).map_err(|error| {
+        let kind = match &error {
+            CoreError::Io { source, .. } => source.kind(),
+            _ => io::ErrorKind::Other,
+        };
+        io::Error::new(kind, error)
+    })?;
     Ok(())
 }
 

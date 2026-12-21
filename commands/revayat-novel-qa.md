@@ -5,10 +5,10 @@ argument-hint: [working directory, default ./work]
 
 Run Stage 5 of the [six-stage workflow](../skills/revayat-novel/references/multi-agent-workflow.md) in `${1:-work}`. Check that the Book IR, current meaning and fluency records, locked glossary, and any built Word file refer to the same revision. Use the installed `revayat-novel` help for flags and quote paths containing spaces.
 
-- `revayat-novel falint lint`: check Persian typography in the current book.
-- `revayat-novel qa check`: run strict book QA with the current meaning and fluency evidence. A stale or missing approval cannot pass.
-- If a `.docx` exists, also run `revayat-novel qa docx`, `revayat-novel doc-qa check`, and `revayat-novel render-qa <file.docx> --out <render-dir>`. Package checks cover OOXML structure, links, and assets. Visual checks need someone to open and inspect the rendered pages.
+- Run `revayat-novel falint lint <work>` for Persian typography.
+- When a DOCX is ready, run `revayat-novel qa docx <file.docx> --work <work> --json` for OOXML structure, links and assets. Read `findings` and `counts`.
+- Run `revayat-novel render-qa <file.docx> --out <render-dir>` and open every rendered page. Record the reviewed evidence with `revayat-novel doc-qa review <file.docx> --work <work> --evidence <evidence.json>`.
 
-Run the available checks together against the same revision. Wait for all results before editing. Collect every finding, repair one batch through the coordinator, rebuild with `revayat-novel build` if the candidate changed, and rerun affected checks. Record observed page evidence with `revayat-novel doc-qa review`, then rerun `revayat-novel doc-qa check`. An unreviewed render is unverified. Without a built Word file, state that package and render checks were not run.
+Collect findings against the same revision. Repair one batch through the coordinator and rebuild and recheck affected evidence if the candidate changed. After recording the current final stage, run `revayat-novel qa check <work>` and `revayat-novel doc-qa check <file.docx> --work <work>`. Require successful exits, the current receipts and no blocking findings before delivery.
 
 Keep results in the workflow log. Explain what each finding means for the reader, where it occurs, and whether it blocks Stage 6. Report the verified scope and any missing coverage.

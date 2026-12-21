@@ -21,8 +21,15 @@ pub struct PdfSourcePage {
     pub relative_pdf: String,
     pub sha256: String,
     pub geometry: PageGeometry,
-    #[serde(default)]
     pub scanned: bool,
+}
+
+impl PdfSourcePage {
+    pub const CENSUS_VERSION: u8 = crate::pdf::CENSUS_VERSION;
+
+    pub fn census(source: &Path, expected_sha256: &str) -> Result<Vec<Self>, IngestError> {
+        census(source, expected_sha256, |_, _| Ok(()))
+    }
 }
 
 pub fn stage_pdf_source(input: &Path, work: &Path, digest: &str) -> Result<(), IngestError> {
@@ -37,6 +44,16 @@ pub fn split_source_pages(
     source: &Path,
     expected_sha256: &str,
     out: &Path,
+) -> Result<Vec<PdfSourcePage>, IngestError> {
+    census(source, expected_sha256, |name, bytes| {
+        write_new(&out.join(name), bytes)
+    })
+}
+
+fn census(
+    source: &Path,
+    expected_sha256: &str,
+    mut publish: impl FnMut(&str, &[u8]) -> Result<(), IngestError>,
 ) -> Result<Vec<PdfSourcePage>, IngestError> {
     if !fs::symlink_metadata(source).is_ok_and(|meta| meta.file_type().is_file()) {
         return Err(invalid("PDF", "source-missing"));
@@ -58,12 +75,11 @@ pub fn split_source_pages(
         let mut subset = single_page(&document, page_id, &page_ids)?;
         let mut bytes = Vec::new();
         let filename = format!("page-{page_number:04}.pdf");
-        let path = out.join(&filename);
         subset
             .save_to(&mut bytes)
-            .map_err(|error| io("serialize", &path, error))?;
+            .map_err(|error| io("serialize page of", source, error))?;
         let sha256 = sha256_bytes(&bytes);
-        write_new(&path, &bytes)?;
+        publish(&filename, &bytes)?;
         result.push(PdfSourcePage {
             page_number,
             relative_pdf: format!("source/{filename}"),

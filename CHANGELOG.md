@@ -1,5 +1,22 @@
 # Changelog
 
+## 3.6.0
+
+- Review speech and inner thoughts with `speech-review view`, `record` and `status`. A changed manuscript invalidates the earlier classifications.
+- Apply an optional seven-role Vazirmatn profile. Check the emitted formatting and the fonts used in the rendered PDF before recording approval.
+- Choose reviewed lettering for each illustration placement. Check it against a lossless edit mask and keep the original artwork in the Word package.
+- Review a reading PDF separately with `edition-pdf prepare`, `record` and `check`. The review follows the approved Word document, page images, navigation and selected profiles.
+- Keep the full stem of dotted Word filenames during PDF export. Detect malformed native numbering, missing table merges and changes to image crops.
+- Verify OCR transcripts and derived images against the retained source. Keep exploratory MinerU output separate from books ready for page review.
+- Keep a recovery record while merging a page. A retry checks both the book and the request before adopting an interrupted write.
+- Keep `persian-lint --check` read-only. Refuse conflicting output modes and preserve literal text, links and note references during correction.
+- Follow quotations across paragraphs and pages. Validate locked glossary entries before issuing worksheets and count overlapping aliases once.
+- Protect completed adjudication records from accidental replacement. Reject malformed evaluation inputs and keep manuscript excerpts out of operational logs.
+- Check Word line breaks and reject unsupported containers that would silently lose text. Report the limits of page-image comparisons.
+- Verify installed files against their own receipts. Distinguish a full receipt history from damaged state and preserve network paths in installation instructions.
+- Add `doctor --verify-package` to check guides, fonts and manifests. Require an exact source commit and verified release files before reusing a published version.
+- Retain optional GPU processing with the open [naga advisory](https://security.snyk.io/vuln/SNYK-RUST-NAGA-7251687). Snyk lists no fixed version. A regression test pins the bundled scan shader and checks its call site. CPU remains the default.
+
 ## 3.5.2
 
 - Map display type, body text, opening lines and emphasis to their Persian equivalents. Verify the actual fonts in the rendered copy.

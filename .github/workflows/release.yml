@@ -4,9 +4,9 @@ name: Release & Sign
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to build, sign, and publish (e.g. 3.5.2)'
+        description: 'Workspace version tag to build, sign, and publish'
         type: string
-        default: '3.5.2'
+        default: '3.6.0'
         required: true
 
 permissions: {}
@@ -16,21 +16,74 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  preflight:
+    name: Validate release source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+      version: ${{ steps.source.outputs.version }}
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Refuse other dispatch refs
+        if: github.ref != 'refs/heads/main'
+        shell: bash
+        run: |
+          printf '%s\n' 'Dispatch the release from main.' >&2
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Verify dispatch commit and tag
+        id: source
+        shell: bash
+        run: |
+          bash .github/scripts/release-source.sh --self-test
+          bash .github/scripts/release-source.sh "$GITHUB_REF" "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          export LC_ALL=C
+          version=$(cargo metadata --locked --offline --no-deps --format-version 1 \
+            | jq -er '.packages[] | select(.name == "revayat-cli").version')
+          default_tag=$(awk -F"'" '
+            { sub(/\r$/, "") }
+            /^      tag:$/ { tag = 1; next }
+            tag && /^      [^ ]/ { exit }
+            tag && $1 == "        default: " { print $2; exit }
+          ' .github/workflows/release.yml)
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || "$TAG" != "$version" || "$default_tag" != "$version" ]] ||
+             ! git check-ref-format "refs/tags/$TAG"; then
+            printf '%s\n' 'The release tag and dispatch default must equal the workspace version.' >&2
+            exit 1
+          fi
+          printf 'sha=%s\nversion=%s\n' "$GITHUB_SHA" "$version" >> "$GITHUB_OUTPUT"
+      - name: Check release decisions
+        shell: pwsh
+        run: |
+          .github/scripts/release-lookup.ps1 -SelfTest
+          .github/scripts/release-assets.ps1 -SelfTest
+
   secrets-check:
+    needs: preflight
     permissions:
       contents: read
     uses: ./.github/workflows/gitleaks.yml
   validate:
+    needs: preflight
     permissions:
       contents: read
       statuses: write
-      # Only the main push job can deploy the badge. Reusable workflows require the caller permission ceiling.
+      # The reusable CI workflow declares this permission ceiling. Badge deployment requires direct CI dispatch.
       pages: write
       id-token: write
     uses: ./.github/workflows/ci.yml
   build:
     name: Build release (${{ matrix.name }})
-    needs: [validate, secrets-check]
+    needs: [preflight, validate, secrets-check]
     permissions:
       contents: read
     runs-on: ${{ matrix.runner }}
@@ -57,22 +110,14 @@ jobs:
             ext: ''
     env:
       TAG: ${{ inputs.tag }}
+      WORKSPACE_VERSION: ${{ needs.preflight.outputs.version }}
       TARGET_NAME: ${{ matrix.name }}
       RUST_TARGET: ${{ matrix.target }}
       EXT: ${{ matrix.ext }}
     steps:
-      - name: Check release tag
-        shell: bash
-        run: |
-          export LC_ALL=C
-          if [[ "$TAG" != "3.5.2" ]] ||
-             ! git check-ref-format "refs/tags/$TAG"; then
-            printf '%s\n' 'Use a version tag such as 3.5.2.' >&2
-            exit 1
-          fi
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.preflight.outputs.sha }}
           persist-credentials: false
 
       - name: Install the pinned native Rust toolchain
@@ -94,12 +139,17 @@ jobs:
           mkdir -p dist
           binary="dist/revayat-novel-${TAG}-${TARGET_NAME}${EXT}"
           cp "target/$RUST_TARGET/release/revayat-novel${EXT}" "$binary"
-          test "$("$binary" --version)" = "revayat-novel 3.5.2"
+          test "$("$binary" --version)" = "revayat-novel $WORKSPACE_VERSION"
           "$binary" doctor --verify-logo crates/revayat-cli/assets/Logo.png
-          if [[ "$EXT" == .exe ]]; then
-            BINARY="$binary" pwsh -NoProfile -Command 'if (-not [System.Drawing.Icon]::ExtractAssociatedIcon((Resolve-Path $env:BINARY).Path)) { throw "Missing icon" }'
-          fi
           "$binary" --help
+      - name: Verify the Windows executable icon
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $binary = Join-Path dist "revayat-novel-${env:TAG}-${env:TARGET_NAME}$env:EXT"
+          if (![System.Drawing.Icon]::ExtractAssociatedIcon((Resolve-Path -LiteralPath $binary).Path)) {
+            throw 'Missing icon'
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-binaries-${{ matrix.name }}
@@ -109,8 +159,8 @@ jobs:
 
   sign-and-release:
     name: Sign and publish release
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    if: github.ref == 'refs/heads/main' && needs.preflight.outputs.sha == github.sha
+    needs: [preflight, build]
     runs-on: windows-2025
     timeout-minutes: 20
     environment: revayat-novel-signing
@@ -123,16 +173,148 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.preflight.outputs.sha }}
           persist-credentials: false
           fetch-depth: 0
 
+      - name: Inspect existing release
+        id: release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_PROMPT_DISABLED: '1'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          if (!$env:GH_TOKEN) { throw 'The workflow token is missing.' }
+          $repo = "repos/$env:GITHUB_REPOSITORY"
+          $visible = gh api $repo --jq '.full_name'
+          if ($LASTEXITCODE -ne 0 -or $visible -cne $env:GITHUB_REPOSITORY) {
+            throw 'Could not verify the release repository.'
+          }
+          $tagArgument = [Uri]::EscapeDataString($env:RELEASE_TAG)
+          $headers = @{
+            Authorization = "Bearer $env:GH_TOKEN"
+            Accept = 'application/vnd.github+json'
+            'X-GitHub-Api-Version' = '2022-11-28'
+          }
+          $view = Invoke-WebRequest -Uri "$env:GITHUB_API_URL/$repo/releases/tags/$tagArgument" `
+            -Headers $headers -SkipHttpErrorCheck -MaximumRedirection 0 -TimeoutSec 15
+          $published = if ($view.StatusCode -eq 200) { $view.Content | ConvertFrom-Json }
+          $returnedTag = $published.tag_name
+          $absent = $false
+          if ($view.StatusCode -eq 404) {
+            # The published-release endpoint can omit drafts.
+            $tags = gh api --paginate "$repo/releases?per_page=100" `
+              --jq '.[] | if (.tag_name | type) == "string" then .tag_name else error("Invalid release record") end'
+            $absent = $LASTEXITCODE -eq 0 -and $env:RELEASE_TAG -cnotin $tags
+          }
+          $decision = & .github/scripts/release-lookup.ps1 -RepositoryVisible -VerifiedAbsent:$absent `
+            -HttpStatus $view.StatusCode -ExpectedTag $env:RELEASE_TAG -ReturnedTag $returnedTag
+          if ($decision -cnotin @('present', 'absent')) { throw "Release lookup refused: $decision." }
+          $exists = $decision -ceq 'present'
+
+          # GitHub ignores --target when the tag already exists.
+          $tag = git tag --list "$env:RELEASE_TAG"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not check the release tag.' }
+          if ($tag) {
+            $tagSha = git rev-parse --verify "refs/tags/$env:RELEASE_TAG^{commit}"
+            if ($LASTEXITCODE -ne 0 -or $tagSha -ne $env:GITHUB_SHA) {
+              throw 'The release tag does not point to the commit that built the binaries.'
+            }
+          } elseif ($exists) {
+            throw 'GitHub reported a release but its tag was missing from checkout.'
+          }
+
+
+          if (!$exists) {
+            if ((& .github/scripts/release-assets.ps1 -ReleaseAbsent) -cne 'create') {
+              throw 'The release state did not permit creation.'
+            }
+            'action=create' >> $env:GITHUB_OUTPUT
+            exit 0
+          }
+
+          if ($published.draft -ne $false -or $published.id -lt 1) {
+            throw 'The response did not identify a published release.'
+          }
+          $prefix = "revayat-novel-$env:RELEASE_TAG"
+          $linux = @("$prefix-linux-x64", "$prefix-linux-arm64")
+          $binaries = @("$prefix-windows-x64.exe", "$prefix-windows-arm64.exe") + $linux
+          $keys = @('revayat-novel-codesign.cer', 'revayat-novel-release-ed25519.pub.pem')
+          $names = $binaries + @($linux | ForEach-Object { "$_.sig" }) + $keys + @('SHA256SUMS.txt', 'SHA256SUMS.txt.sig')
+          $pages = gh api --paginate --slurp "$repo/releases/$($published.id)/assets?per_page=100"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not read the complete published asset inventory.' }
+          $remote = @(foreach ($page in (($pages -join "`n") | ConvertFrom-Json -NoEnumerate)) {
+            if ($page -isnot [array]) { throw 'Invalid release asset inventory page.' }
+            $page
+          })
+          if ($remote.Count -ne $names.Count -or @($remote.name | Sort-Object -Unique).Count -ne $names.Count -or
+              @($remote | Where-Object { $_.name -cnotin $names -or $_.state -cne 'uploaded' -or
+                $_.digest -cnotmatch '^sha256:[a-f0-9]{64}$' }).Count) {
+            throw 'The published asset inventory is incomplete or inconsistent.'
+          }
+
+          $downloadDir = Join-Path $env:GITHUB_WORKSPACE 'published-release'
+          New-Item -ItemType Directory -Path $downloadDir | Out-Null
+          $downloadArgs = @('release', 'download', "$env:RELEASE_TAG", '--repo', "$env:GITHUB_REPOSITORY", '--dir', $downloadDir)
+          foreach ($name in $names) { $downloadArgs += @('--pattern', $name) }
+          & gh @downloadArgs
+          if ($LASTEXITCODE -ne 0) { throw 'Could not retrieve the complete published release.' }
+
+          $openssl = 'C:\Program Files\Git\mingw64\bin\openssl.exe'
+          if (!(Test-Path -LiteralPath $openssl -PathType Leaf)) {
+            $openssl = (Get-Command openssl.exe -CommandType Application | Select-Object -First 1).Source
+          }
+          $publicKey = Join-Path 'docs/signing' $keys[1]
+          $manifest = Join-Path $downloadDir 'SHA256SUMS.txt'
+          foreach ($file in @($manifest) + @($linux | ForEach-Object { Join-Path $downloadDir $_ })) {
+            & $openssl pkeyutl -verify -pubin -inkey $publicKey -rawin -in $file -sigfile "$file.sig"
+            if ($LASTEXITCODE -ne 0) { throw 'The published release signature could not be verified.' }
+          }
+          $expected = @{}
+          foreach ($line in Get-Content -LiteralPath $manifest -Encoding utf8) {
+            if ($line -cnotmatch '^([a-f0-9]{64})  ([a-zA-Z0-9.-]+)$' -or
+                $Matches[2] -cnotin $binaries -or $expected.ContainsKey($Matches[2])) {
+              throw 'The signed manifest contains unexpected content.'
+            }
+            $expected[$Matches[2]] = "sha256:$($Matches[1])"
+          }
+          if ($expected.Count -ne $binaries.Count) { throw 'The signed manifest is incomplete.' }
+          foreach ($name in $binaries) {
+            $local = Join-Path $downloadDir $name
+            $hash = (Get-FileHash -LiteralPath $local -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($expected[$name] -cne "sha256:$hash") { throw "Published binary digest mismatch: $name" }
+            gh attestation verify $local --repo "$env:GITHUB_REPOSITORY" `
+              --signer-workflow "$env:GITHUB_REPOSITORY/.github/workflows/release.yml" `
+              --source-digest "$env:GITHUB_SHA" --source-ref "$env:GITHUB_REF" --deny-self-hosted-runners
+            if ($LASTEXITCODE -ne 0) { throw "Published binary provenance could not be verified: $name" }
+          }
+          foreach ($key in $keys) {
+            $trusted = (Get-FileHash -LiteralPath (Join-Path 'docs/signing' $key) -Algorithm SHA256).Hash.ToLowerInvariant()
+            $downloaded = (Get-FileHash -LiteralPath (Join-Path $downloadDir $key) -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($trusted -cne $downloaded) { throw "Published verification key mismatch: $key" }
+          }
+          foreach ($name in $names) {
+            if (!$expected.ContainsKey($name)) {
+              $hash = (Get-FileHash -LiteralPath (Join-Path $downloadDir $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+              $expected[$name] = "sha256:$hash"
+            }
+          }
+          if ((& .github/scripts/release-assets.ps1 -VerifiedDigests $expected -RemoteAssets $remote) -cne 'reuse') {
+            throw 'Published asset digests do not match the verified release.'
+          }
+          'action=reuse' >> $env:GITHUB_OUTPUT
+          Write-Output 'Verified the existing release. Its published files will be reused.'
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.release.outputs.action == 'create'
         with:
           pattern: release-binaries-*
           path: release-assets/
           merge-multiple: true
 
       - name: Sign and verify the release files
+        if: steps.release.outputs.action == 'create'
         shell: pwsh
         env:
           WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_PFX_BASE64 }}
@@ -268,7 +450,7 @@ jobs:
           Copy-Item -LiteralPath $certificate, $publicKey -Destination $assets
 
       - name: Overwrite and remove temporary signing files
-        if: always()
+        if: always() && steps.release.outputs.action == 'create'
         shell: pwsh
         run: |
           $failed = $false
@@ -296,25 +478,20 @@ jobs:
           if ($failed) { throw 'Could not overwrite and remove every temporary signing file.' }
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: steps.release.outputs.action == 'create'
         with:
           subject-path: |
             release-assets/revayat-novel-${{ inputs.tag }}-*
             !release-assets/*.sig
 
       - name: Publish signed release
+        if: steps.release.outputs.action == 'create'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_PROMPT_DISABLED: '1'
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
-          $view = gh release view "$env:RELEASE_TAG" --json tagName 2>&1
-          $exists = $LASTEXITCODE -eq 0
-          if (!$exists -and ($view -join "`n").Trim() -cne 'release not found') {
-            throw 'GitHub CLI could not confirm whether the release exists.'
-          }
-
-          # GitHub ignores --target when the tag already exists.
           $tag = git tag --list "$env:RELEASE_TAG"
           if ($LASTEXITCODE -ne 0) { throw 'Could not check the release tag.' }
           if ($tag) {
@@ -322,24 +499,21 @@ jobs:
             if ($LASTEXITCODE -ne 0 -or $tagSha -ne $env:GITHUB_SHA) {
               throw 'The release tag does not point to the commit that built the binaries.'
             }
-          } elseif ($exists) {
-            throw 'GitHub reported a release but its tag was missing from checkout.'
           }
-
           $assets = @(Get-ChildItem -LiteralPath 'release-assets' -File | ForEach-Object FullName)
-          if ($exists) {
-            gh release upload "$env:RELEASE_TAG" @assets --clobber
-          } else {
-            $createArgs = @(
-              'release', 'create', "$env:RELEASE_TAG"
-            ) + $assets + @(
-              '--target', "$env:GITHUB_SHA",
-              '--title', "Revayat Novel $env:RELEASE_TAG",
-              '--notes', 'Signed revayat-novel binaries for Windows and Linux (x64 and arm64). See docs/signing/README.md for verification commands.'
-            )
-            if ($env:RELEASE_TAG -match '-') {
-              $createArgs += '--prerelease'
-            }
-            & gh @createArgs
-          }
+          $notes = @(
+            'Signed Windows and Linux binaries for x64 and arm64. See docs/signing/README.md for verification commands.'
+            'This release adds dialogue review, font profiles, illustration lettering and reading PDF review.'
+            'Known issue: [Snyk advisory for naga](https://security.snyk.io/vuln/SNYK-RUST-NAGA-7251687). Snyk lists no fixed version. Optional GPU processing uses only the embedded scan.wgsl shader. A test checks the shader bytes and call site. CPU mode skips this path by default.'
+          ) -join "`n`n"
+          $createArgs = @(
+            'release', 'create', "$env:RELEASE_TAG", '--repo', "$env:GITHUB_REPOSITORY"
+          ) + $assets + @(
+            '--target', "$env:GITHUB_SHA",
+            '--title', "Revayat Novel $env:RELEASE_TAG",
+            '--notes', $notes
+          )
+          if ($tag) { $createArgs += '--verify-tag' }
+          if ($env:RELEASE_TAG -match '-') { $createArgs += '--prerelease' }
+          & gh @createArgs
           if ($LASTEXITCODE -ne 0) { throw 'GitHub CLI failed to publish the release assets.' }

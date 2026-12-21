@@ -21,19 +21,31 @@ viewers. The default `chapter` policy and soft-break behavior are unchanged.
 
 ## Authored structure without prose
 
-Native tables carry a validated source inventory independently of translatable
-blocks: declared rows/columns, actual cells and spans, and immediate nested-table
-ownership. Ordered `table` events preserve wholly empty grids; ordered `layout`
-events preserve authored control-only paragraphs without fabricated translations.
-The writer and package gate compare their position among prose, pictures and
-other source events, not merely a filtered list of tables and blank paragraphs.
-A mandatory final cell paragraph is distinct from additional authored blanks.
+A `Block::Table` sits among the chapter's ordered blocks, or within the
+owning cell's `blocks` list when nested. Each row stores cells, header status
+and grid offsets. Cell spans describe merged coverage. Keep authored blank
+paragraphs in their original order and let the writer supply a required
+terminating cell paragraph when necessary. Inspect the source again when an
+older import omitted structure.
 
-The Rust reader projects table topology and effective properties into Book IR; the OOXML writer emits native body and cell events. Books without the optional
-inventory keep the established content-derived compatibility path; that path
-cannot reconstruct empty source shape which the earlier import never recorded.
-Reimport from the preserved original into a new workspace when that fidelity is
-required, rather than inventing cells or relabeling approvals.
+This example shows the shape of a table block with one authored blank
+paragraph in a cell:
+
+```json
+{
+  "type": "table",
+  "id": "table1",
+  "rows": [{
+    "grid_before": 1,
+    "header": true,
+    "cells": [{
+      "grid_span": 2,
+      "row_span": 1,
+      "blocks": [{"type": "paragraph", "id": "p1", "runs": []}]
+    }]
+  }]
+}
+```
 
 ## Sections and running text
 

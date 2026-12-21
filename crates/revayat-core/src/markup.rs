@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 
 static INLINE: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"(?P<escaped>\\(?:[\\*`]|\[\[fn:))",
+        r"(?P<escaped>\\(?:[\\*`]|\[\[(?:fn|run):))",
+        r"|\[\[run:(?P<run>[1-9][0-9]*)\|(?P<run_text>(?:[^\\\]]|\\[\s\S])*)\]\]",
         r"|\[\[fn:(?P<note>[A-Za-z0-9_-]+)\]\]",
         r"|``(?P<escaped_verbatim>(?:[^`\\]|\\[\s\S])*)``",
         r"|`(?P<verbatim>[^`]*)`",
@@ -27,6 +28,8 @@ pub struct InlineSpan {
     pub italic: bool,
     pub verbatim: bool,
     pub footnote: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protected_run: Option<usize>,
 }
 
 fn marker(bold: bool, italic: bool) -> &'static str {
@@ -41,7 +44,12 @@ fn marker(bold: bool, italic: bool) -> &'static str {
 pub fn escape_markup(text: &str) -> String {
     let mut result = String::with_capacity(text.len());
     for (index, ch) in text.char_indices() {
-        if matches!(ch, '\\' | '*' | '`') || (ch == '[' && text[index..].starts_with("[[fn:")) {
+        if matches!(ch, '\\' | '*' | '`')
+            || (ch == '['
+                && ["[[fn:", "[[run:"]
+                    .iter()
+                    .any(|prefix| text[index..].starts_with(prefix)))
+        {
             result.push('\\');
         }
         result.push(ch);
@@ -58,6 +66,7 @@ fn push(spans: &mut Vec<InlineSpan>, span: InlineSpan) {
         && let Some(previous) = spans.last_mut()
         && previous.footnote.is_none()
         && !previous.verbatim
+        && previous.protected_run.is_none()
         && (previous.bold, previous.italic) == (span.bold, span.italic)
     {
         previous.text.push_str(&span.text);
@@ -92,6 +101,31 @@ fn parse_with_style(text: &str, style: (bool, bool), spans: &mut Vec<InlineSpan>
             push(spans, ordinary(unescape(&text[end..token.start()])));
             if let Some(found) = cap.name("escaped") {
                 push(spans, ordinary(found.as_str()[1..].into()));
+            } else if let Some((run, body)) = cap.name("run").zip(cap.name("run_text")) {
+                let body = body.as_str();
+                let nested = body.match_indices("[[run:").any(|(offset, _)| {
+                    body[..offset]
+                        .bytes()
+                        .rev()
+                        .take_while(|byte| *byte == b'\\')
+                        .count()
+                        .is_multiple_of(2)
+                });
+                if let Ok(index) = run.as_str().parse()
+                    && !nested
+                {
+                    let mut tagged = Vec::new();
+                    parse_with_style(&body.replace("\\]", "]"), style, &mut tagged, depth + 1);
+                    if tagged.is_empty() {
+                        tagged.push(ordinary(String::new()));
+                    }
+                    spans.extend(tagged.into_iter().map(|span| InlineSpan {
+                        protected_run: Some(index),
+                        ..span
+                    }));
+                } else {
+                    push(spans, ordinary(token.as_str().into()));
+                }
             } else if let Some(note) = cap.name("note") {
                 push(
                     spans,
@@ -155,6 +189,19 @@ pub fn parse_markup(text: &str) -> Vec<InlineSpan> {
 }
 
 pub fn render_spans(spans: &[InlineSpan]) -> String {
+    let mut out = String::new();
+    for group in spans.chunk_by(|left, right| left.protected_run == right.protected_run) {
+        let body = render_unmarked(group);
+        if let Some(run) = group[0].protected_run {
+            out.push_str(&format!("[[run:{run}|{}]]", body.replace(']', "\\]")));
+        } else {
+            out.push_str(&body);
+        }
+    }
+    out
+}
+
+fn render_unmarked(spans: &[InlineSpan]) -> String {
     let mut out = String::new();
     for group in
         spans.chunk_by(|left, right| (left.bold, left.italic) == (right.bold, right.italic))
@@ -316,7 +363,10 @@ pub fn normalise_source(text: &str) -> String {
         for cap in re.captures_iter(text) {
             let Some(token) = cap.get(0) else { continue };
             output.push_str(&prose(&text[end..token.start()]));
-            if cap.name("verbatim").is_some() || cap.name("note").is_some() {
+            if cap.name("verbatim").is_some()
+                || cap.name("note").is_some()
+                || cap.name("run").is_some()
+            {
                 output.push_str(token.as_str());
             } else if let Some((style, body)) = [("both", "***"), ("bold", "**"), ("italic", "*")]
                 .into_iter()

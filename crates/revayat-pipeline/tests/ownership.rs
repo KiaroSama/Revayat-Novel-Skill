@@ -13,6 +13,15 @@ use revayat_pipeline::{
 
 type TestResult = Result<(), Box<dyn Error>>;
 
+#[path = "ownership/editorial.rs"]
+mod editorial_contracts;
+
+#[path = "ownership/note_allocations.rs"]
+mod note_allocations;
+
+#[path = "ownership/merge_index.rs"]
+mod merge_index;
+
 fn paragraph(id: &str, runs: Vec<TextRun>) -> Block {
     Block::Paragraph {
         id: id.into(),
@@ -234,6 +243,140 @@ fn protected_runs_keep_native_style_and_literal_markup_in_nested_cells() -> Test
     assert_eq!(runs[1].hyperlink, formatted[1].hyperlink);
     assert!(runs[1].underline && runs[1].bold && runs[2].verbatim);
     assert_eq!(runs[2].text, "Keep  A");
+    Ok(())
+}
+
+#[test]
+fn protected_spans_case() -> TestResult {
+    let mut book = book();
+    let formatted = vec![
+        run(&"The letter arrived. ".repeat(32)),
+        TextRun {
+            hyperlink: Some("https://example.com/first".into()),
+            ..run("First")
+        },
+        TextRun {
+            hyperlink: Some("https://example.com/second".into()),
+            ..run("Second")
+        },
+        TextRun {
+            underline: true,
+            ..run("Signed")
+        },
+        TextRun {
+            footnote_ref: Some("fn0001".into()),
+            ..Default::default()
+        },
+    ];
+    book.chapters.push(Chapter {
+        id: "chapter".into(),
+        index: 1,
+        title: "Letters".into(),
+        blocks: vec![Block::Table {
+            id: "table".into(),
+            rows: vec![TableRow {
+                cells: vec![TableCell {
+                    blocks: vec![paragraph("body", formatted.clone())],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        }],
+        ..Default::default()
+    });
+    book.footnotes.push(Footnote {
+        id: "fn0001".into(),
+        number: 1,
+        origin_chapter: Some("chapter".into()),
+        anchor_block: Some("body".into()),
+        blocks: vec![paragraph("note", vec![run("Source note.")])],
+        ..Default::default()
+    });
+    let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    let work = temp.path();
+    let book_path = work.join("book.json");
+    save_book(&book_path, &book)?;
+    let dir = work.join("chunks");
+    let plan = chunk::build_worksheets(
+        &book,
+        &dir,
+        ChunkBudget {
+            max_chars: 440,
+            max_tokens: 320,
+        },
+    )?;
+    assert!(
+        plan.sheets
+            .iter()
+            .flat_map(|sheet| &sheet.units)
+            .any(|unit| unit.id == "body#2")
+    );
+    for sheet in &plan.sheets {
+        let mut reply = sheet.clone();
+        for unit in &mut reply.units {
+            unit.text = unit.text.replace("The letter arrived.", "نامه رسید.");
+        }
+        fs::write(dir.join(reply.reply_filename()), reply.to_markdown())?;
+    }
+    merge::merge_work_dir(work)?;
+    let result = load_book(&book_path)?;
+    let Block::Table { rows, .. } = &result.chapters[0].blocks[0] else {
+        return Err("expected nested table".into());
+    };
+    let runs = rows[0].cells[0].blocks[0].runs();
+    assert_eq!(runs.len(), formatted.len());
+    assert!(runs[0].text.contains("نامه رسید."));
+    assert_eq!(&runs[1..], &formatted[1..]);
+    assert!(revayat_core::check_note_graph(&result).is_empty());
+    let before = fs::read(&book_path)?;
+    let sheet = plan
+        .sheets
+        .iter()
+        .find(|sheet| sheet.units.iter().any(|unit| unit.text.contains("Second")))
+        .ok_or("missing linked run")?;
+    assert!(sheet.request.starts_with("sheet3:"));
+    let answer = dir.join(sheet.reply_filename());
+    let valid = fs::read_to_string(&answer)?;
+    for changed in [
+        valid.replace("[[run:3|Second]]", "Second"),
+        valid.replace("[[run:3|Second]]", "[[run:3|Second]][[run:3|extra]]"),
+        valid.replace("Second", "[[run:4|Second\\]\\]"),
+        valid
+            .replace("[[run:2|", "[[run:3|")
+            .replacen("[[run:3|Second", "[[run:2|Second", 1),
+    ] {
+        assert_ne!(changed, valid);
+        fs::write(&answer, changed)?;
+        assert!(merge::merge_work_dir(work).is_err());
+        assert_eq!(fs::read(&book_path)?, before);
+    }
+    Ok(())
+}
+
+#[test]
+fn protected_spans_control() -> TestResult {
+    let mut book = book();
+    book.chapters.push(Chapter {
+        id: "chapter".into(),
+        index: 1,
+        title: "Letters".into(),
+        blocks: vec![paragraph(
+            "literal",
+            vec![run("Keep [[run:3|Second]] literal.")],
+        )],
+        ..Default::default()
+    });
+    let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    let work = temp.path();
+    save_book(work.join("book.json"), &book)?;
+    let dir = work.join("chunks");
+    let plan = chunk::build_worksheets(&book, &dir, ChunkBudget::default())?;
+    for sheet in &plan.sheets {
+        assert!(sheet.request.starts_with("sheet1:"));
+        fs::write(dir.join(sheet.reply_filename()), sheet.to_markdown())?;
+    }
+    merge::merge_work_dir(work)?;
+    assert_eq!(load_book(work.join("book.json"))?, book);
     Ok(())
 }
 

@@ -5,7 +5,9 @@ use std::{
 };
 
 use revayat_core::{BookDocument, sha256_bytes, sha256_file};
-use revayat_ingest::{PdfSourcePage, render_pdf_pages};
+use revayat_ingest::{
+    PDF_SOURCE_FILENAME, PdfSourcePage, publish_input, render_pdf_pages, split_source_pages,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -68,6 +70,60 @@ pub(crate) fn source_path(work: &Path, source: &PdfSourcePage) -> Result<PathBuf
         )));
     }
     Ok(path)
+}
+
+pub(crate) fn restore_missing<'a>(
+    work: &Path,
+    digest: &str,
+    sources: impl Iterator<Item = &'a PdfSourcePage>,
+) -> Result<(), PipelineError> {
+    let sources: Vec<_> = sources.collect();
+    let mut missing = Vec::new();
+    for source in &sources {
+        let path = work.join("pages").join(&source.relative_pdf);
+        match fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                missing.push((*source, path))
+            }
+            _ => {
+                source_path(work, source)?;
+            }
+        }
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let pages = work.join("pages");
+    for dir in [&pages, &pages.join("source")] {
+        match fs::symlink_metadata(dir) {
+            Ok(metadata) if metadata.file_type().is_dir() => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => {
+                return Err(PipelineError::Workflow(
+                    "source restoration requires real page directories".into(),
+                ));
+            }
+        }
+    }
+    let scratch = tempfile::tempdir_in(work)
+        .map_err(|error| io_error("stage source restoration", work, error))?;
+    let restored = split_source_pages(&work.join(PDF_SOURCE_FILENAME), digest, scratch.path())?;
+    if restored.iter().ne(sources) {
+        return Err(PipelineError::Workflow(
+            "restored pages do not match the retained source census".into(),
+        ));
+    }
+    for (source, path) in missing {
+        let filename = path
+            .file_name()
+            .ok_or_else(|| PipelineError::Stale(path.clone()))?;
+        let bytes = storage::read(&scratch.path().join(filename))?;
+        if sha256_bytes(&bytes) != source.sha256 {
+            return Err(PipelineError::Stale(path));
+        }
+        publish_input(&path, &bytes)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn render(

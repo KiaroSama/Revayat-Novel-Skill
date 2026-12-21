@@ -20,11 +20,12 @@ revayat-installer.workspace = true
 revayat-ooxml.workspace = true
 revayat-persian.workspace = true
 revayat-pipeline.workspace = true
+same-file.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
 trycmd.workspace = true
 
 [lints]

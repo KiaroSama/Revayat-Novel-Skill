@@ -104,6 +104,76 @@ fn replace_xml(
 }
 
 #[test]
+fn section_options_case() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let book = fixture();
+    let path = dir.path().join("existing.docx");
+    build(&book, &path)?;
+    let before = std::fs::read(&path)?;
+    let missing_dir = dir.path().join("new-output");
+    for (header, footer, lane) in [
+        (Some("conflicting header".into()), None, "header"),
+        (None, Some("conflicting footer".into()), "footer"),
+    ] {
+        let options = BuildOptions {
+            header,
+            footer,
+            ..Default::default()
+        };
+        for output in [&path, &missing_dir.join("book.docx")] {
+            let result = build_docx(&book, output, &options);
+            assert!(
+                matches!(result, Err(OoxmlError::Unsupported(ref detail)) if detail.contains(lane)),
+                "expected early refusal for {lane}"
+            );
+            assert_eq!(std::fs::read(&path)?, before);
+            assert!(!missing_dir.exists());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn section_options_control() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut book = fixture();
+    let output = dir.path().join("book.docx");
+    let existing = &book.sections[0].furniture;
+    build_docx(
+        &book,
+        &output,
+        &BuildOptions {
+            header: existing.header.clone(),
+            footer: existing.footer.clone(),
+            ..Default::default()
+        },
+    )?;
+    assert!(check_docx(&output, Some(&book))?.summary(None).ok);
+    book.sections.clear();
+    build_docx(
+        &book,
+        &output,
+        &BuildOptions {
+            header: Some("new header".into()),
+            footer: Some("new footer".into()),
+            page_numbers: false,
+            ..Default::default()
+        },
+    )?;
+    let copy = read_docx(&output, &dir.path().join("assets"))?;
+    assert_eq!(
+        copy.sections[0].furniture.header.as_deref(),
+        Some("new header")
+    );
+    assert_eq!(
+        copy.sections[0].furniture.footer.as_deref(),
+        Some("new footer")
+    );
+    assert!(!copy.sections[0].furniture.footer_page);
+    Ok(())
+}
+
+#[test]
 fn running_parts_roundtrip_authored_controls_and_distinguish_inherited_and_blank_lanes()
 -> TestResult {
     let dir = tempfile::tempdir()?;

@@ -124,14 +124,32 @@ pub fn survey(input: &Path) -> Result<ScanSurvey, IngestError> {
 }
 
 fn paint(info: &mut ScanSurvey, pixels: &mut RgbaImage, force: bool, ghost_threshold: Option<u8>) {
+    paint_with_device(
+        info,
+        pixels,
+        force,
+        ghost_threshold,
+        16 * 1024 * 1024,
+        crate::compute::run,
+    );
+}
+
+fn paint_with_device(
+    info: &mut ScanSurvey,
+    pixels: &mut RgbaImage,
+    force: bool,
+    ghost_threshold: Option<u8>,
+    tile_bytes: usize,
+    mut run: impl FnMut(&mut [u8], u32) -> Option<usize>,
+) {
     if (info.colored_fraction == 0.0 && ghost_threshold.is_none())
         || (!force && info.colored_fraction > MAX_COLORED_FRACTION)
     {
         return;
     }
     let cut = u32::from(ghost_threshold.unwrap_or(244).max(16));
-    for tile in pixels.as_mut().chunks_mut(16 * 1024 * 1024) {
-        if let Some(changes) = crate::compute::run(tile, cut) {
+    for tile in pixels.as_mut().chunks_mut(tile_bytes) {
+        if let Some(changes) = run(tile, cut) {
             info.cleaned |= changes != 0;
             continue;
         }

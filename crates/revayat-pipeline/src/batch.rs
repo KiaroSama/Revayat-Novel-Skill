@@ -5,17 +5,86 @@ use std::{
 };
 
 use revayat_core::{
-    BookDocument, FootnoteOrigin, TranslationStage, load_book, published_digest, save_book,
+    BookDocument, BookLock, FootnoteOrigin, TranslationStage, load_book, published_digest,
+    save_book, sha256_bytes, sha256_file,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    PipelineError, chunk, merge, storage,
+    PipelineError, chunk, merge,
+    prompt::PromptBinding,
+    storage,
     units::{source_units, walk},
 };
 
 const BATCH: &str = "batch.json";
 const SHARD: &str = "shard.json";
+const SOURCE: &str = "batch-source.json";
+const REUNITED: &str = "batch-reunited.json";
+const PENDING_REUNION: &str = "batch-reunion-pending.json";
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reunion {
+    version: u8,
+    plan: String,
+    source: String,
+    result: String,
+    prompts: Vec<(PromptBinding, BTreeSet<String>)>,
+    report: merge::MergeReport,
+}
+
+fn save_source(work: &Path, book: &BookDocument) -> Result<String, PipelineError> {
+    let path = work.join(SOURCE);
+    let bytes = book.to_json()?;
+    let digest = sha256_bytes(bytes.as_bytes());
+    match storage::read(&path) {
+        Ok(existing) if existing == bytes.as_bytes() => {}
+        Ok(_) => return Err(PipelineError::Stale(path)),
+        Err(PipelineError::Missing(_)) => storage::write(&path, bytes.as_bytes())?,
+        Err(error) => return Err(error),
+    }
+    Ok(digest)
+}
+
+pub(crate) fn original_inventory(
+    work: &Path,
+    book: &BookDocument,
+) -> Result<Option<crate::editorial::OriginalInventory>, PipelineError> {
+    let receipt = match storage::read_json::<Reunion>(&work.join(REUNITED)) {
+        Ok(receipt) => receipt,
+        Err(PipelineError::Missing(_)) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let plan_bytes = storage::read(&work.join(BATCH))?;
+    let plan: BatchManifest = serde_json::from_slice(&plan_bytes)?;
+    let source_path = work.join(SOURCE);
+    let source_bytes = storage::read(&source_path)?;
+    let source = BookDocument::from_json(&source_bytes)?;
+    let budget = plan
+        .max_chars_per_shard
+        .ok_or_else(|| PipelineError::Stale(work.join(BATCH)))?;
+    if receipt.version != 1
+        || receipt.plan != sha256_bytes(&plan_bytes)
+        || receipt.source != sha256_bytes(&source_bytes)
+        || source.source_sha256 != book.source_sha256
+        || source.source_format != book.source_format
+        || shard_plan(&source, budget)? != plan
+        || (receipt.result != receipt.source
+            && sha256_bytes(book.to_json()?.as_bytes()) == receipt.source)
+    {
+        return Err(PipelineError::Stale(work.join(REUNITED)));
+    }
+    let units = source_units(&source)?
+        .into_iter()
+        .filter(|unit| unit.eligible())
+        .map(|unit| (unit.id, unit.text))
+        .collect();
+    Ok(Some(crate::editorial::OriginalInventory {
+        units,
+        prompts: receipt.prompts,
+    }))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -163,7 +232,10 @@ pub fn plan_shards(
     let path = work_dir.join(BATCH);
     let _guard = revayat_core::BookLock::acquire(&path)?;
     match storage::read_json::<BatchManifest>(&path) {
-        Ok(old) if old == plan => return Ok(old),
+        Ok(old) if old == plan => {
+            save_source(work_dir, book)?;
+            return Ok(old);
+        }
         Ok(_) => return Err(PipelineError::Stale(path)),
         Err(PipelineError::Missing(_)) => {}
         Err(error) => return Err(error),
@@ -174,6 +246,7 @@ pub fn plan_shards(
             return Err(PipelineError::Stale(path));
         }
     }
+    save_source(work_dir, book)?;
     for (i, shard) in plan.shards.iter().enumerate() {
         let dir = work_dir.join(&shard.work_dir);
         storage::create_dir(&dir)?;
@@ -208,63 +281,143 @@ pub fn merge_shards(
     shard_dirs: &[PathBuf],
 ) -> Result<merge::MergeReport, PipelineError> {
     let path = work_dir.join(BATCH);
-    let plan: BatchManifest = storage::read_json(&path)?;
+    let _lock = BookLock::acquire(&path)?;
+    let plan_bytes = storage::read(&path)?;
+    let plan: BatchManifest = serde_json::from_slice(&plan_bytes)?;
+    let plan_digest = sha256_bytes(&plan_bytes);
     let budget = plan
         .max_chars_per_shard
         .ok_or_else(|| PipelineError::Stale(path.clone()))?;
-    storage::edit_book(&work_dir.join(revayat_core::BOOK_FILENAME), |book| {
-        if shard_plan(book, budget)? != plan {
-            return Err(PipelineError::Stale(path));
-        }
-        let mut submitted = BTreeMap::new();
-        for dir in shard_dirs {
-            let actual: BatchShard = storage::read_json(&dir.join(SHARD))?;
-            if submitted
-                .insert(actual.shard_id.clone(), (dir, actual.clone()))
-                .is_some()
+    let book_path = work_dir.join(revayat_core::BOOK_FILENAME);
+    let pending_path = work_dir.join(PENDING_REUNION);
+    let complete_path = work_dir.join(REUNITED);
+    match storage::read(&complete_path) {
+        Ok(_) => return Err(PipelineError::Stale(complete_path)),
+        Err(PipelineError::Missing(_)) => {}
+        Err(error) => return Err(error),
+    }
+    let pending = match storage::read_json::<Reunion>(&pending_path) {
+        Ok(receipt) if receipt.version == 1 && receipt.plan == plan_digest => Some(receipt),
+        Ok(_) => return Err(PipelineError::Stale(pending_path)),
+        Err(PipelineError::Missing(_)) => None,
+        Err(error) => return Err(error),
+    };
+    let receipt =
+        storage::edit_book(&book_path, |book| {
+            if let Some(receipt) = &pending
+                && sha256_file(&book_path)? == receipt.result
+                && sha256_file(work_dir.join(SOURCE))? == receipt.source
             {
-                return Err(PipelineError::Duplicate(actual.shard_id));
+                return Ok(None);
             }
-        }
-        let mut result = book.clone();
-        let mut report = merge::MergeReport::default();
-        for (i, planned) in plan.shards.iter().enumerate() {
-            let Some((dir, actual)) = submitted.remove(&planned.shard_id) else {
-                return Err(PipelineError::Missing(work_dir.join(&planned.work_dir)));
-            };
-            if &actual != planned {
-                return Err(PipelineError::Stale(dir.join(SHARD)));
+            if shard_plan(book, budget)? != plan {
+                return Err(PipelineError::Stale(path.clone()));
             }
-            let mut translated = partition(book, &planned.chapter_ids, i == 0);
-            let replies = dir.join(chunk::CHUNKS_DIR);
-            let expected = chunk::load_current(&translated, &replies)?;
-            let answers = expected
-                .sheets
+            let source = save_source(work_dir, book)?;
+            let mut submitted = BTreeMap::new();
+            for dir in shard_dirs {
+                let actual: BatchShard = storage::read_json(&dir.join(SHARD))?;
+                if submitted
+                    .insert(actual.shard_id.clone(), (dir, actual.clone()))
+                    .is_some()
+                {
+                    return Err(PipelineError::Duplicate(actual.shard_id));
+                }
+            }
+            let mut result = book.clone();
+            let mut report = merge::MergeReport::default();
+            let mut prompts = Vec::<(PromptBinding, BTreeSet<String>)>::new();
+            let owners = source_units(book)?
                 .into_iter()
-                .map(|sheet| {
-                    let answer = chunk::read_reply(&replies, &sheet)?;
-                    Ok((sheet, answer))
-                })
-                .collect::<Result<_, PipelineError>>()?;
-            let recorded = merge::apply_replies(&mut translated, answers)?;
-            let file = dir.join(revayat_core::BOOK_FILENAME);
-            if translated != load_book(&file)? {
-                return Err(PipelineError::Stale(file));
+                .map(|unit| unit.id)
+                .collect::<BTreeSet<_>>();
+            for (i, planned) in plan.shards.iter().enumerate() {
+                let Some((dir, actual)) = submitted.remove(&planned.shard_id) else {
+                    return Err(PipelineError::Missing(work_dir.join(&planned.work_dir)));
+                };
+                if &actual != planned {
+                    return Err(PipelineError::Stale(dir.join(SHARD)));
+                }
+                let original = partition(book, &planned.chapter_ids, i == 0);
+                let replies = chunk::resolve_chunk_dir(dir, None)?;
+                let expected = chunk::load_current(&original, &replies)?;
+                if let Some(binding) = &expected.prompt {
+                    let index = prompts
+                        .iter()
+                        .position(|(current, _)| current == binding)
+                        .unwrap_or_else(|| {
+                            prompts.push((binding.clone(), BTreeSet::new()));
+                            prompts.len() - 1
+                        });
+                    prompts[index].1.extend(
+                        expected
+                            .sheets
+                            .iter()
+                            .flat_map(|sheet| &sheet.units)
+                            .map(|unit| {
+                                if owners.contains(&unit.id) {
+                                    unit.id.clone()
+                                } else {
+                                    revayat_core::base_of(&unit.id).into()
+                                }
+                            }),
+                    );
+                }
+                let answers = expected
+                    .sheets
+                    .iter()
+                    .cloned()
+                    .map(|sheet| {
+                        let answer = chunk::read_reply(&replies, &sheet)?;
+                        Ok((sheet, answer))
+                    })
+                    .collect::<Result<_, PipelineError>>()?;
+                let file = dir.join(revayat_core::BOOK_FILENAME);
+                let saved = load_book(&file)?;
+                let (translated, recorded) =
+                    merge::replay_chunk(&saved, &original, &expected, &replies, answers)?;
+                if translated != saved {
+                    return Err(PipelineError::Stale(file));
+                }
+                if i == 0 {
+                    result.title.clone_from(&translated.title);
+                }
+                import_partition(&mut result, translated)?;
+                report.applied.extend(recorded.applied);
+                report.translator_notes += recorded.translator_notes;
             }
-            if i == 0 {
-                result.title.clone_from(&translated.title);
+            if let Some(extra) = submitted.into_keys().next() {
+                return Err(PipelineError::Workflow(format!("unexpected shard {extra}")));
             }
-            import_partition(&mut result, translated)?;
-            report.applied.extend(recorded.applied);
-            report.translator_notes += recorded.translator_notes;
-        }
-        if let Some(extra) = submitted.into_keys().next() {
-            return Err(PipelineError::Workflow(format!("unexpected shard {extra}")));
-        }
-        result.validate()?;
-        *book = result;
-        Ok(report)
-    })
+            let receipt = Reunion {
+                version: 1,
+                plan: plan_digest,
+                source,
+                result: sha256_bytes(result.to_json()?.as_bytes()),
+                prompts,
+                report,
+            };
+            if let Some(pending) = &pending {
+                if *pending != receipt {
+                    return Err(PipelineError::Stale(pending_path.clone()));
+                }
+            } else {
+                storage::write_json(&pending_path, &receipt)?;
+            }
+            *book = result;
+            Ok(Some(receipt))
+        })?;
+    let receipt = receipt
+        .or(pending)
+        .ok_or_else(|| PipelineError::Stale(pending_path.clone()))?;
+    let _book_lock = BookLock::acquire(&book_path)?;
+    if sha256_file(&book_path)? != receipt.result {
+        return Err(PipelineError::Stale(pending_path));
+    }
+    storage::write_json(&complete_path, &receipt)?;
+    fs::remove_file(&pending_path)
+        .map_err(|error| crate::error::io_error("remove", &pending_path, error))?;
+    Ok(receipt.report)
 }
 
 fn import_partition(book: &mut BookDocument, mut shard: BookDocument) -> Result<(), PipelineError> {

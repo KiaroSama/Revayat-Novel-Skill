@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 use serde::{Deserialize, Serialize};
 
 use crate::CoreError;
@@ -133,6 +135,72 @@ pub enum TranslationEligibility {
     VerbatimOnly,
     AlreadyTranslated,
     StaleSource,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NonProse {
+    Numbers,
+    Identifier,
+}
+
+fn latin_digit(ch: char) -> char {
+    match ch {
+        '۰'..='۹' => char::from(b'0' + (ch as u32 - '۰' as u32) as u8),
+        '٠'..='٩' => char::from(b'0' + (ch as u32 - '٠' as u32) as u8),
+        _ => ch,
+    }
+}
+
+impl NonProse {
+    pub fn preserves(self, source: &str, target: &str) -> bool {
+        source == target
+            || self == Self::Numbers
+                && source
+                    .chars()
+                    .map(latin_digit)
+                    .eq(target.chars().map(latin_digit))
+    }
+}
+
+pub fn non_prose(text: &str) -> Option<NonProse> {
+    let text = text.trim();
+    let digit = |ch| latin_digit(ch).is_ascii_digit();
+    if text.starts_with(digit)
+        && text.ends_with(digit)
+        && text
+            .chars()
+            .all(|ch| digit(ch) || matches!(ch, ' ' | '\t' | '-' | '/' | '.' | ',' | '٫' | '٬'))
+    {
+        return Some(NonProse::Numbers);
+    }
+    static IDENTIFIER: LazyLock<Result<regex::Regex, regex::Error>> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"\A(?:[A-Z]{1,12}-[0-9]{1,16}|v[0-9]+(?:\.[0-9]+)+|ISBN(?:-1[03])? [0-9][0-9 -]*[0-9X])\z",
+        )
+    });
+    static URL: LazyLock<Result<regex::Regex, regex::Error>> = LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"\A(?i:https?)://(?<host>(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)",
+            r"(?::(?<port>[0-9]{1,5}))?(?:[/\?](?:[\p{L}\p{N}\p{M}._~!$&'()*+,;=:@/?-]|%[0-9A-Fa-f]{2})*)?",
+            r"(?:#(?:[\p{L}\p{N}\p{M}._~!$&'()*+,;=:@/?-]|%[0-9A-Fa-f]{2})*)?\z"
+        ))
+    });
+    let url = URL
+        .as_ref()
+        .ok()
+        .and_then(|pattern| pattern.captures(text))
+        .is_some_and(|parts| {
+            let host = &parts["host"];
+            (host.bytes().any(|byte| byte.is_ascii_alphabetic())
+                || host.parse::<std::net::Ipv4Addr>().is_ok())
+                && parts
+                    .name("port")
+                    .is_none_or(|value| value.as_str().parse::<u16>().is_ok())
+        });
+    (url || IDENTIFIER
+        .as_ref()
+        .is_ok_and(|pattern| pattern.is_match(text)))
+    .then_some(NonProse::Identifier)
 }
 
 pub fn translation_eligibility(

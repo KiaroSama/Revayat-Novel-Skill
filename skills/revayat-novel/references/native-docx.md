@@ -41,14 +41,15 @@ review; package validation alone cannot establish semantic fidelity.
 
 ## Authored structure without prose
 
-Source tables have an optional validated `tables` inventory describing actual grids,
-occupied/merged cells and immediate parent-cell ownership. Ordered `table` events
-place even empty or child-only tables. `layout` events retain authored empty or
-control-only paragraphs, including additional blank paragraphs inside cells. A
-cell's final mandatory empty terminator is recorded separately from those authored
-boundaries. Neither is a translation unit; never invent empty replies.
-Legacy books without the inventory keep the old table path with disclosed limits,
-not guessed empty shape. Page previews select the relevant structural closure.
+Tables appear in the ordered chapter blocks as `Block::Table`. A table owns
+its rows, each row owns its cells, and each cell owns an ordered `blocks`
+list with any nested tables. Rows carry `grid_before`, `grid_after` and
+`header`. Cells carry `grid_span` and `row_span` when applicable.
+
+An authored empty paragraph stays in its cell as a block with empty `runs`.
+An empty cell keeps its place in the row. The writer supplies the required
+final cell paragraph when necessary. Request translation only for eligible
+prose. Page previews keep the applicable enclosing table structure.
 
 Applicable complex-script emphasis uses bounded native style/default chains and
 explicit false overrides, not an OR of Latin and complex-script flags. Native

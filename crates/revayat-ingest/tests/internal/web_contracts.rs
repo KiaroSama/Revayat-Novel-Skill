@@ -1,6 +1,7 @@
 use super::*;
 use std::{
-    io::{self, Write},
+    fs,
+    io::{self, Read, Write},
     net::{Ipv4Addr, TcpListener},
 };
 
@@ -82,6 +83,75 @@ fn response_contract_reads_typesized_html_and_image_payloads() -> TestResult {
     Ok(())
 }
 
+fn snapshot_fixture(work: &Path, body: &[u8]) -> Result<BookDocument, Box<dyn std::error::Error>> {
+    let origin = Url::parse("https://example.org/start")?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut destination = None;
+    local_response(b"HTTP/1.1 302 Found\r\nLocation: /chapter\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", Duration::ZERO, |response| {
+        if let HttpResponse::Redirect(url) = interpret_response(&origin, response, deadline, 0, false)? {
+            destination = Some(url);
+        }
+        Ok(())
+    })?;
+    let destination = destination.ok_or("missing redirect destination")?;
+    let mut wire = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=windows-1252\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).into_bytes();
+    wire.extend_from_slice(body);
+    let mut chapter = None;
+    local_response(&wire, Duration::ZERO, |response| {
+        let HttpResponse::Body(media, raw) =
+            interpret_response(&destination, response, deadline, MAX_TEXT_BYTES, false)?
+        else {
+            return Err("unexpected redirect".into());
+        };
+        chapter = Some(import_fetched_chapter(
+            (destination, media, raw),
+            &work.join("assets"),
+            &[],
+            deadline,
+            Some(work),
+        ));
+        Ok(())
+    })?;
+    Ok(chapter.ok_or("missing imported chapter")??)
+}
+
+#[test]
+fn web_snapshot_case() -> TestResult {
+    let tmp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    let work = tmp.path();
+    let bytes = b"<article><h1>Caf\xe9</h1><p>First.</p></article>";
+    let book = snapshot_fixture(work, bytes)?;
+    assert_eq!(book.chapters[0].title, "Café");
+    let binding = book.chapters[0]
+        .provenance
+        .as_ref()
+        .ok_or("missing provenance")?;
+    assert_eq!(binding.source_locator.as_deref(), Some("source.html"));
+    assert_eq!(fs::read(work.join("source.html"))?, bytes);
+    assert_eq!(binding.source_sha256, sha256_bytes(bytes));
+    assert_eq!(book.source_sha256, binding.source_sha256);
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&fs::read(work.join("source.html.json"))?)?;
+    assert_eq!(metadata["sha256"], book.source_sha256);
+    assert_eq!(metadata["content_type"], "text/html; charset=windows-1252");
+    Ok(())
+}
+
+#[test]
+fn web_snapshot_control() -> TestResult {
+    let tmp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    let work = tmp.path();
+    let original = b"<article><h1>Chapter</h1><p>First.</p></article>";
+    let first = snapshot_fixture(work, original)?;
+    assert_eq!(
+        snapshot_fixture(work, original)?.source_sha256,
+        first.source_sha256
+    );
+    assert!(snapshot_fixture(work, b"<p>Different chapter.</p>").is_err());
+    assert_eq!(fs::read(work.join("source.html"))?, original);
+    Ok(())
+}
+
 #[test]
 fn response_redirect_contract_resolves_locations_without_following_them() -> TestResult {
     let origin = Url::parse("https://example.org/fiction/start")?;
@@ -102,6 +172,42 @@ fn response_redirect_contract_resolves_locations_without_following_them() -> Tes
             assert!(error.to_string().contains(expected), "{error}");
             Ok(())
         })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn web_origin_case() -> TestResult {
+    let chapter = Url::parse("https://reader.example/chapter")?;
+    let images = ["pictures.example".to_owned()];
+    let mut accepted = Vec::new();
+    for (destination, allowed) in [
+        ("https://pictures.example/elsewhere", &[][..]),
+        ("https://unlisted.example/image.png", images.as_slice()),
+        ("http://reader.example/chapter", &[][..]),
+        ("http://pictures.example/image.png", images.as_slice()),
+    ] {
+        if validate_destination(&Url::parse(destination)?, &chapter, allowed).is_ok() {
+            accepted.push(destination);
+        }
+    }
+    assert!(
+        accepted.is_empty(),
+        "accepted destinations outside the policy: {accepted:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn web_origin_control() -> TestResult {
+    let chapter = Url::parse("https://reader.example/chapter")?;
+    let images = ["pictures.example".to_owned()];
+    for (destination, allowed) in [
+        ("https://READER.example./next", &[][..]),
+        ("https://reader.example/image.png", images.as_slice()),
+        ("https://pictures.example/image.png", images.as_slice()),
+    ] {
+        validate_destination(&Url::parse(destination)?, &chapter, allowed)?;
     }
     Ok(())
 }
@@ -139,6 +245,37 @@ fn response_contract_refuses_bad_status_types_sizes_and_incomplete_bodies() -> T
             Ok(())
         },
     )?;
+    Ok(())
+}
+
+#[test]
+fn web_partial_case() -> TestResult {
+    let origin = Url::parse("https://example.org/chapter")?;
+    for (wire, image) in [
+        (b"HTTP/1.1 206 Partial Content\r\nContent-Type: text/html\r\nContent-Length: 8\r\nConnection: close\r\n\r\n<p>A</p>".as_slice(), false),
+        (b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Range: bytes 0-3/10\r\nContent-Length: 4\r\nConnection: close\r\n\r\n\x89PNG".as_slice(), true),
+    ] {
+        local_response(wire, Duration::ZERO, |response| {
+            assert!(interpret_response(&origin, response, Instant::now() + Duration::from_secs(2), 32, image).is_err(), "accepted a partial document");
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn web_partial_control() -> TestResult {
+    let origin = Url::parse("https://example.org/chapter")?;
+    for (wire, image, expected) in [
+        (b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 8\r\nConnection: close\r\n\r\n<p>A</p>".as_slice(), false, b"<p>A</p>".as_slice()),
+        (b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 4\r\nConnection: close\r\n\r\n\x89PNG".as_slice(), true, b"\x89PNG".as_slice()),
+    ] {
+        local_response(wire, Duration::ZERO, |response| {
+            let result = interpret_response(&origin, response, Instant::now() + Duration::from_secs(2), 32, image)?;
+            assert!(matches!(result, HttpResponse::Body(_, body) if body == expected));
+            Ok(())
+        })?;
+    }
     Ok(())
 }
 
@@ -213,7 +350,14 @@ fn local_destinations_and_expired_requests_refuse_before_fetch() -> TestResult {
     assert!(remaining(Instant::now() + Duration::from_secs(1))? > Duration::ZERO);
     let local = Url::parse("http://[::1]/")?;
     assert!(matches!(
-        fetch(local, Instant::now() + Duration::from_secs(1), 512, false),
+        fetch(
+            local.clone(),
+            &local,
+            &[],
+            Instant::now() + Duration::from_secs(1),
+            512,
+            false
+        ),
         Err(IngestError::UnsafeUrl(_))
     ));
     Ok(())

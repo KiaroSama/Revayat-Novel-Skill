@@ -137,6 +137,46 @@ fn publication_fixes_across_inline_styles_without_editing_technical_literals() -
 }
 
 #[test]
+fn digit_punctuation_case() -> TestResult {
+    for (input, converted, kept) in [
+        ("شماره 12?", "شماره ۱۲؟", "شماره 12?"),
+        ("شماره ۱۲ ?", "شماره ۱۲؟", "شماره ۱۲؟"),
+        ("شماره 42;", "شماره ۴۲؛", "شماره 42;"),
+    ] {
+        for (persian_digits, expected) in [(true, converted), (false, kept)] {
+            let options = falint::Options {
+                persian_digits,
+                ..Default::default()
+            };
+            let once = falint::fix_text(input, &options)?;
+            assert_eq!(falint::fix_text(&once, &options)?, once, "{input}");
+            assert_eq!(once, expected);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn digit_punctuation_control() -> TestResult {
+    for input in [
+        "نشانی https://example.test/12?key=1",
+        "نسخه v1.2.3?",
+        "مقدار `كتاب 12?`",
+    ] {
+        for persian_digits in [true, false] {
+            let options = falint::Options {
+                persian_digits,
+                ..Default::default()
+            };
+            let once = falint::fix_text(input, &options)?;
+            assert_eq!(once, input);
+            assert_eq!(falint::fix_text(&once, &options)?, once);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn persian_lookup_matches_first_glossary_form_and_deduplicates_by_english() -> TestResult {
     let entries = lookup::parse_tsv(concat!(
         "\t # comment\r\n",

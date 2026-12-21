@@ -14,14 +14,17 @@ revayat-novel eval-adjudicate prepare --out pending-review.json
 revayat-novel eval-adjudicate validate --review completed-review.json
 ```
 
-Use `--cases <file>` only for a deliberately selected benchmark. Each output is a
-new filename; existing records are preserved. The matrix binds the exact UTF-8
-benchmark bytes by SHA-256, every ordered case ID, language, axis, rubric and
-accepted/wrong control counts. Changed,
-missing, duplicate, reordered or foreign cases refuse. JSON is strict UTF-8,
-rejects duplicate keys/nonfinite values, and is bounded to 1 MiB. Validation exits
-2 with a named safe refusal; successful preparation/intake exits 0. Intake writes
-a separate record and never changes benchmark expectations or scorer behavior.
+Use `--cases <file>` with both commands when you select a custom benchmark.
+`prepare` creates the template at a new path. It refuses to replace an
+existing file. Keep the reviewer's completed record and pass its path to
+`validate --review`. Validation reads the record and benchmark without
+writing an output file.
+
+The matrix binds the original UTF-8 benchmark bytes and the ordered case
+identities, languages, axes, rubrics, and accepted/wrong control counts.
+JSON input is limited to 1 MiB and rejects duplicate keys. A successful run
+exits 0. An application failure exits 1. An argument error exits 2. A valid
+template can still contain pending human decisions.
 
 ## Independent human protocol
 

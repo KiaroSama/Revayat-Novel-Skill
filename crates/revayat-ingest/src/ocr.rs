@@ -8,17 +8,22 @@ use std::{
     time::{Duration, Instant},
 };
 
-use revayat_core::{Block, BookDocument, Chapter, SourceFormat, sha256_bytes};
+use revayat_core::{
+    Block, BookDocument, Chapter, ChapterProvenance, PageProvenance, SourceFormat, sha256_bytes,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    IngestError,
+    IngestError, PdfSourcePage,
     assets::{
         MAX_IMAGE_BYTES, MAX_TEXT_BYTES, canonical_local, image_block, paragraph, plain_run,
-        read_file, source_title, store_image,
+        read_file, source_title, store_image, write_new,
     },
     error::{invalid, io},
+    stage_pdf_source,
 };
+
+pub const MINERU_SOURCE_FILENAME: &str = "mineru-source.json";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OcrToken {
@@ -349,6 +354,22 @@ struct MinerItem {
     table_body: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MineruPageMap {
+    schema: String,
+    source_sha256: String,
+    mineru_sha256: String,
+    pages: Vec<MineruPage>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MineruPage {
+    page_idx: u32,
+    page_number: u32,
+}
+
 fn miner_file(path: &Path) -> Result<PathBuf, IngestError> {
     if !path.is_dir() {
         return Ok(path.into());
@@ -403,6 +424,86 @@ fn read_mineru(path: &Path, assets_dir: Option<&Path>) -> Result<BookDocument, I
     let raw = read_file(&path, MAX_TEXT_BYTES)?;
     let mut items: Vec<MinerItem> = serde_json::from_slice(&raw)?;
     items.sort_by_key(|item| item.page_idx);
+    mineru_book(&path, assets_dir, items, sha256_bytes(&raw))
+}
+
+pub fn import_mineru_with_source(
+    input: &Path,
+    source: &Path,
+    map: &Path,
+    work: &Path,
+) -> Result<BookDocument, IngestError> {
+    let map_bytes = read_file(map, MAX_TEXT_BYTES)?;
+    let mapping: MineruPageMap = serde_json::from_slice(&map_bytes)?;
+    if mapping.schema != "revayat-novel/mineru-page-map@1" {
+        return Err(invalid("MinerU", "unsupported PDF page map schema"));
+    }
+    let census = PdfSourcePage::census(source, &mapping.source_sha256)?;
+    let path = miner_file(input)?;
+    let raw = read_file(&path, MAX_TEXT_BYTES)?;
+    if sha256_bytes(&raw) != mapping.mineru_sha256 {
+        return Err(invalid(
+            "MinerU",
+            "content list digest differs from the page map",
+        ));
+    }
+    let items: Vec<MinerItem> = serde_json::from_slice(&raw)?;
+    let mut item_pages: Vec<_> = items.iter().map(|item| item.page_idx).collect();
+    item_pages.dedup();
+    if mapping
+        .pages
+        .iter()
+        .map(|page| page.page_number)
+        .ne(census.iter().map(|page| page.page_number))
+        || mapping
+            .pages
+            .iter()
+            .any(|page| page.page_idx.checked_add(1) != Some(page.page_number))
+        || item_pages
+            .into_iter()
+            .ne(mapping.pages.iter().map(|page| page.page_idx))
+    {
+        return Err(invalid(
+            "MinerU",
+            "MinerU page order or coverage differs from the retained PDF",
+        ));
+    }
+    let mut book = mineru_book(
+        &path,
+        Some(&work.join("assets")),
+        items,
+        mapping.mineru_sha256.clone(),
+    )?;
+    if let Some(first) = census.first() {
+        book.page_geometry = first.geometry;
+    }
+    book.source_sha256 = mapping.source_sha256;
+    book.chapters[0].provenance = Some(ChapterProvenance {
+        source_sha256: mapping.mineru_sha256,
+        source_locator: Some(MINERU_SOURCE_FILENAME.into()),
+        authored_navigation_title: false,
+        pages: census
+            .into_iter()
+            .map(|page| PageProvenance {
+                page_number: page.page_number,
+                source_sha256: page.sha256,
+                geometry: Some(page.geometry),
+            })
+            .collect(),
+    });
+    book.validate()?;
+    stage_pdf_source(source, work, &book.source_sha256)?;
+    write_new(&work.join(MINERU_SOURCE_FILENAME), &raw)?;
+    write_new(&work.join("mineru-page-map.json"), &map_bytes)?;
+    Ok(book)
+}
+
+fn mineru_book(
+    path: &Path,
+    assets_dir: Option<&Path>,
+    items: Vec<MinerItem>,
+    digest: String,
+) -> Result<BookDocument, IngestError> {
     if items.last().is_some_and(|item| item.page_idx >= 20_000) {
         return Err(IngestError::Limit("MinerU page count"));
     }
@@ -413,12 +514,7 @@ fn read_mineru(path: &Path, assets_dir: Option<&Path>) -> Result<BookDocument, I
     let root = root.canonicalize().map_err(|e| io("resolve", root, e))?;
     let default_assets = root.join("revayat-assets");
     let assets_dir = assets_dir.unwrap_or(&default_assets);
-    let mut book = BookDocument::new(
-        SourceFormat::Pdf,
-        sha256_bytes(&raw),
-        source_title(&path),
-        "und",
-    );
+    let mut book = BookDocument::new(SourceFormat::Pdf, digest, source_title(path), "und");
     let mut assets = BTreeMap::new();
     let mut page = None;
     let mut blocks = Vec::new();

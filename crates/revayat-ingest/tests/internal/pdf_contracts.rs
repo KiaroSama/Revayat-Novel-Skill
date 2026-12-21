@@ -1,5 +1,6 @@
+use super::pdf_image::lossless_png;
 use super::*;
-use hayro_interpret::RgbData;
+use hayro_interpret::{ImageData, LumaData, RgbData};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -15,14 +16,15 @@ fn luma(data: Vec<u8>, width: u32, height: u32) -> LumaData {
 
 #[test]
 fn pdf_raster_decoder_preserves_explicit_grayscale_and_alpha() -> TestResult {
+    let upright = Orientation::Upright;
     let alpha = luma(vec![255, 0], 2, 1);
     let gray_data = ImageData::Luma(luma(vec![25, 50], 2, 1));
-    let png = lossless_png(gray_data.clone(), None)?;
+    let png = lossless_png(gray_data.clone(), None, upright)?;
     assert_eq!(
         image::load_from_memory(&png)?.to_luma8().as_raw(),
         &[25, 50]
     );
-    let png = lossless_png(gray_data.clone(), Some(alpha.clone()))?;
+    let png = lossless_png(gray_data.clone(), Some(alpha.clone()), upright)?;
     assert_eq!(
         image::load_from_memory(&png)?.to_luma_alpha8().as_raw(),
         &[25, 255, 50, 0]
@@ -34,20 +36,20 @@ fn pdf_raster_decoder_preserves_explicit_grayscale_and_alpha() -> TestResult {
         interpolate: false,
         scale_factors: (1.0, 1.0),
     });
-    let png = lossless_png(rgb, Some(alpha))?;
+    let png = lossless_png(rgb, Some(alpha), upright)?;
     assert_eq!(
         image::load_from_memory(&png)?.to_rgba8().as_raw(),
         &[10, 20, 30, 255, 100, 110, 120, 0]
     );
     assert!(matches!(
-        lossless_png(gray_data, Some(luma(vec![128], 1, 1))),
+        lossless_png(gray_data, Some(luma(vec![128], 1, 1)), upright),
         Err(IngestError::Invalid {
             format: "PDF image",
             ..
         })
     ));
     assert!(matches!(
-        lossless_png(ImageData::Luma(luma(vec![20], 2, 1)), None),
+        lossless_png(ImageData::Luma(luma(vec![20], 2, 1)), None, upright),
         Err(IngestError::Invalid {
             format: "PDF image",
             ..

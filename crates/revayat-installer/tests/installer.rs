@@ -100,6 +100,70 @@ fn all_does_not_create_missing_agent_homes() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+fn matches_payload_inventory(mut files: Vec<&str>) -> bool {
+    files.sort_unstable();
+    files.into_iter().eq(include_str!("../payload.txt").lines())
+}
+
+#[test]
+fn payload_inventory_case() -> Result<(), Box<dyn Error>> {
+    let fixture: Vec<&str> = include_str!("../payload.txt").lines().collect();
+    let guide = "references/writing-voice.md";
+    assert!(fixture.contains(&guide));
+    let removed = fixture
+        .iter()
+        .copied()
+        .filter(|name| *name != guide)
+        .collect();
+    let mut duplicate = fixture.clone();
+    duplicate.push(guide);
+    let mut extra = fixture;
+    extra.push("references/extra.md");
+    for wrong in [removed, duplicate, extra] {
+        assert!(!matches_payload_inventory(wrong));
+    }
+    Ok(())
+}
+
+#[test]
+fn payload_inventory_control() -> Result<(), Box<dyn Error>> {
+    let json: Vec<String> = serde_json::from_str(include_str!("../../../install/payload.json"))?;
+    assert!(matches_payload_inventory(
+        json.iter().map(String::as_str).collect()
+    ));
+    let f = Fixture::new()?;
+    for home in [
+        ".claude",
+        ".kiro",
+        ".codex",
+        ".cursor",
+        ".cline",
+        ".hermes",
+        ".opencode",
+        ".agents",
+    ] {
+        fs::create_dir(f.base.join(home))?;
+    }
+    let payload = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../skills/revayat-novel")
+        .canonicalize()?;
+    let installed = install(Options {
+        payload: &payload,
+        ..f.options(Agent::All, Scope::Project, false)
+    })?;
+    assert_eq!(installed.destinations.len(), 8);
+    for destination in &installed.destinations {
+        for file in include_str!("../payload.txt").lines() {
+            assert_eq!(
+                fs::read(destination.join(file))?,
+                fs::read(payload.join(file))?,
+                "{destination:?}/{file}"
+            );
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn force_is_required_and_preserves_exact_previous_tree() -> Result<(), Box<dyn Error>> {
     let f = Fixture::new()?;
@@ -279,6 +343,83 @@ fn status_is_read_only_and_conflicts_on_modified_install() -> Result<(), Box<dyn
 }
 
 #[test]
+fn install_scope_case() -> Result<(), Box<dyn Error>> {
+    let f = Fixture::new()?;
+    let home = f.base.with_file_name("test home");
+    let destination = f.base.with_file_name("path override");
+    fs::create_dir(&home)?;
+    fs::create_dir(&destination)?;
+    for explicit_scope in [false, true] {
+        for status in [false, true] {
+            let mut args = vec![
+                "--agent".into(),
+                "claude".into(),
+                "--path".into(),
+                destination
+                    .to_str()
+                    .ok_or("non-Unicode fixture path")?
+                    .into(),
+            ];
+            if explicit_scope {
+                args.extend(["--scope".into(), "user".into()]);
+            }
+            if status {
+                args.push("--status".into());
+            }
+            let result = run(&args, &f.base, &home, &f.source);
+            assert!(
+                matches!(result, Err(InstallError::Arguments(_))),
+                "{args:?}"
+            );
+            for root in [&home, &f.base, &destination] {
+                assert_eq!(fs::read_dir(root)?.count(), 0, "{root:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn install_scope_control() -> Result<(), Box<dyn Error>> {
+    for relative in [false, true] {
+        let f = Fixture::new()?;
+        let home = f.base.with_file_name("test home");
+        let destination = if relative {
+            f.base.join("path override")
+        } else {
+            f.base.with_file_name("path override")
+        };
+        fs::create_dir(&home)?;
+        fs::create_dir(&destination)?;
+        let path = if relative {
+            "path override"
+        } else {
+            destination.to_str().ok_or("non-Unicode fixture path")?
+        };
+        let mut args = ["--agent", "claude", "--scope", "project", "--path", path]
+            .into_iter()
+            .map(String::from)
+            .collect::<Vec<_>>();
+        assert_eq!(run(&args, &f.base, &home, &f.source)?.exit_code, 0);
+        assert_eq!(
+            fs::read(destination.join(".claude/skills/revayat-novel/SKILL.md"))?,
+            b"first"
+        );
+        args.push("--status".into());
+        let status = run(&args, &f.base, &home, &f.source)?;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&status.json)?["status"],
+            "committed"
+        );
+        for root in [&home, &f.base] {
+            assert!(!root.join(".revayat-novel-installer").exists());
+            assert!(!root.join(".claude").exists());
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn status_uses_the_receipt_for_the_selected_agent() -> Result<(), Box<dyn Error>> {
     let f = Fixture::new()?;
     assert!(install(f.options(Agent::Claude, Scope::Project, false))?.committed);
@@ -299,6 +440,132 @@ fn status_uses_the_receipt_for_the_selected_agent() -> Result<(), Box<dyn Error>
         inspect(&f.base, Agent::Codex, Scope::Project).status,
         Status::Absent
     );
+    Ok(())
+}
+
+fn order_status_receipts(first: &Path, second: &Path) -> std::io::Result<()> {
+    for (receipt, seconds) in [(first, 1_700_000_000), (second, 1_700_000_010)] {
+        let timestamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+        fs::File::options()
+            .write(true)
+            .open(receipt)?
+            .set_times(fs::FileTimes::new().set_modified(timestamp))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn status_participants_case() -> Result<(), Box<dyn Error>> {
+    for (older, newer) in [(Agent::Claude, Agent::Kiro), (Agent::Kiro, Agent::Claude)] {
+        let f = Fixture::new()?;
+        let first = install(f.options(older, Scope::Project, false))?;
+        let second = install(f.options(newer, Scope::Project, false))?;
+        let receipts = [
+            first.receipt.ok_or("missing first receipt")?,
+            second.receipt.ok_or("missing second receipt")?,
+        ];
+        order_status_receipts(&receipts[0], &receipts[1])?;
+        let changed = first.destinations[0].join("SKILL.md");
+        fs::write(&changed, b"edited")?;
+        let before = [fs::read(&receipts[0])?, fs::read(&receipts[1])?];
+
+        let status = inspect(&f.base, Agent::All, Scope::Project);
+        assert_eq!((status.status, status.installed), (Status::Conflict, 2));
+        assert_eq!(fs::read(&changed)?, b"edited");
+        assert_eq!([fs::read(&receipts[0])?, fs::read(&receipts[1])?], before);
+    }
+    Ok(())
+}
+
+#[test]
+fn status_participants_control() -> Result<(), Box<dyn Error>> {
+    for (older, newer) in [
+        (Agent::Opencode, Agent::Antigravity),
+        (Agent::Antigravity, Agent::Opencode),
+    ] {
+        let f = Fixture::new()?;
+        let first = install(f.options(older, Scope::Project, false))?;
+        let second = install(f.options(newer, Scope::Project, false))?;
+        let first = first.receipt.ok_or("missing first receipt")?;
+        let second = second.receipt.ok_or("missing second receipt")?;
+        order_status_receipts(&first, &second)?;
+        let pointer = f.base.join("AGENTS.md");
+        let before = fs::read(&pointer)?;
+        for agent in [older, newer, Agent::All] {
+            let status = inspect(&f.base, agent, Scope::Project);
+            assert_eq!(status.status, Status::Committed, "{agent:?}");
+            assert_eq!(status.participants, if agent == Agent::All { 3 } else { 2 });
+        }
+        assert_eq!(fs::read(&pointer)?, before);
+    }
+    Ok(())
+}
+
+#[test]
+fn installer_status_limit_case() -> Result<(), Box<dyn Error>> {
+    let f = Fixture::new()?;
+    let installed = install(f.options(Agent::Claude, Scope::Project, false))?;
+    let receipt = installed.receipt.ok_or("missing receipt")?;
+    let original = fs::read(&receipt)?;
+    let mut history: serde_json::Value = serde_json::from_slice(&original)?;
+    history["phase"] = "rolled_back".into();
+    for n in 0..999 {
+        let token = format!("fixture{n}");
+        history["token"] = token.clone().into();
+        history["participants"][0]["stage"] =
+            format!(".revayat-novel-installer/txn-{token}/stage-0").into();
+        history["participants"][0]["backup"] =
+            format!(".revayat-novel-installer/txn-{token}/backup-0").into();
+        fs::write(
+            f.state().join(format!("receipt-{token}.json")),
+            serde_json::to_vec(&history)?,
+        )?;
+    }
+    let boundary = inspect(&f.base, Agent::Claude, Scope::Project);
+    assert_eq!(
+        (boundary.status, boundary.receipts),
+        (Status::Committed, 1000)
+    );
+
+    fs::write(f.state().join("receipt-extra00.json"), b"{}")?;
+    let before = fs::read_dir(f.state())?.count();
+    let status = inspect(&f.base, Agent::Claude, Scope::Project);
+    assert_eq!(status.status, Status::Unknown);
+    assert_eq!(status.cause, Some("receipt-history-capacity"));
+    assert_eq!(status.receipts, 1001);
+    assert_eq!(fs::read_dir(f.state())?.count(), before);
+    assert_eq!(fs::read(&receipt)?, original);
+    Ok(())
+}
+
+#[test]
+fn installer_status_limit_control() -> Result<(), Box<dyn Error>> {
+    let f = Fixture::new()?;
+    let installed = install(f.options(Agent::Claude, Scope::Project, false))?;
+    for n in 0..1000 {
+        fs::write(f.state().join(format!("history-{n}")), b"fixture")?;
+    }
+    for entries in [1000, 1001] {
+        let before = fs::read_dir(f.state())?.count();
+        let status = inspect(&f.base, Agent::Claude, Scope::Project);
+        assert_eq!(
+            (status.status, status.receipts),
+            (Status::Committed, 1),
+            "{entries}"
+        );
+        assert_eq!(fs::read_dir(f.state())?.count(), before);
+        if entries == 1000 {
+            fs::write(f.state().join("history-1000"), b"fixture")?;
+        }
+    }
+    let receipt = installed.receipt.ok_or("missing receipt")?;
+    fs::write(&receipt, b"{")?;
+    let status = inspect(&f.base, Agent::Claude, Scope::Project);
+    assert_eq!(
+        (status.status, status.cause),
+        (Status::Unknown, Some("unverifiable-state"))
+    );
+    assert_eq!(fs::read(&receipt)?, b"{");
     Ok(())
 }
 

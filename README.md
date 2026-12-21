@@ -4,19 +4,19 @@
 
 <div align="center">
 
-[![CI](https://img.shields.io/github/actions/workflow/status/KiaroSama/Revayat-Novel-Skill/ci.yml?style=flat-square&color=16a34a&label=CI)](.github/workflows/ci.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/KiaroSama/Revayat-Novel-Skill/ci.yml?style=flat-square&label=CI)](https://github.com/KiaroSama/Revayat-Novel-Skill/actions/workflows/ci.yml)
 [![Workspace function coverage](https://kiarosama.github.io/Revayat-Novel-Skill/coverage.svg)](https://github.com/KiaroSama/Revayat-Novel-Skill/actions/workflows/ci.yml)
-[![Gitleaks](https://img.shields.io/github/actions/workflow/status/KiaroSama/Revayat-Novel-Skill/gitleaks.yml?style=flat-square&color=2563eb&label=Gitleaks)](.github/workflows/gitleaks.yml)
+[![Gitleaks](https://img.shields.io/github/actions/workflow/status/KiaroSama/Revayat-Novel-Skill/gitleaks.yml?style=flat-square&label=Gitleaks)](https://github.com/KiaroSama/Revayat-Novel-Skill/actions/workflows/gitleaks.yml)
 [![License](https://img.shields.io/github/license/KiaroSama/Revayat-Novel-Skill?style=flat-square&color=4f46e5)](LICENSE)
-[![Latest Git tag](https://img.shields.io/github/v/tag/KiaroSama/Revayat-Novel-Skill?style=flat-square&color=7c3aed&label=Version)](#releases-and-tags)
-[![Rust 1.100.1](https://img.shields.io/badge/Rust-1.100.1-8b5cf6)](#installation)
-[![64-bit Windows and Linux](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%2864--bit%29-0891b2)](#installation)
-[![Plugin formats](https://img.shields.io/badge/Plugins-multi--host-0284c7)](#plugin-formats)
-[![Bundled Vazirmatn v33.003](https://img.shields.io/badge/Font-Vazirmatn%20v33.003-059669)](#vazirmatn-font)
-[![Six-stage multi-agent workflow](https://img.shields.io/badge/Workflow-6--stage%20multi--agent-d97706)](#six-stage-workflow)
+[![Latest Git tag](https://img.shields.io/github/v/tag/KiaroSama/Revayat-Novel-Skill?style=flat-square&color=7c3aed&label=Version)](https://github.com/KiaroSama/Revayat-Novel-Skill/tags)
+[![Rust 1.100.1](https://img.shields.io/badge/Rust-1.100.1-8b5cf6?style=flat-square)](#installation)
+[![64-bit Windows and Linux](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%2864--bit%29-0891b2?style=flat-square)](#installation)
+[![Plugin formats](https://img.shields.io/badge/Plugins-multi--host-0284c7?style=flat-square)](#plugin-formats)
+[![Bundled Vazirmatn v33.003](https://img.shields.io/badge/Font-Vazirmatn%20v33.003-059669?style=flat-square)](#vazirmatn-font)
+[![Six-stage multi-agent workflow](https://img.shields.io/badge/Workflow-6--stage%20multi--agent-d97706?style=flat-square)](#six-stage-workflow)
 [![Repository size](https://img.shields.io/github/repo-size/KiaroSama/Revayat-Novel-Skill?style=flat-square&color=ca8a04)](#repository-layout)
-[![Pure Rust](https://img.shields.io/badge/Built%20with-Pure%20Rust-ea580c)](#architecture)
-[![Five bundled skills](https://img.shields.io/badge/Skills-5%20bundled-65a30d)](skills/README.md)
+[![Pure Rust](https://img.shields.io/badge/Built%20with-Pure%20Rust-ea580c?style=flat-square)](#architecture)
+[![Five bundled skills](https://img.shields.io/badge/Skills-5%20bundled-65a30d?style=flat-square)](skills/README.md)
 [![Support donations](https://img.shields.io/badge/Support-donations-d04a9a)](#donate)
 
 </div>
@@ -26,8 +26,8 @@
 Revayat Novel is an agent skill for PDF, EPUB, DOCX, plain text, and web novels. It
 handles scanned pages, keeps illustrations at their original size where the source
 specifies it, and gives the translator a shared glossary so names stay consistent
-across chapters. Start a web novel from a URL or an ordered set of saved HTML or
-text chapters. The [web intake guide](skills/revayat-novel/references/web-novels.md)
+across chapters. Import one web chapter by URL, a directory of saved HTML
+chapters, or a prepared EPUB. The [web intake guide](skills/revayat-novel/references/web-novels.md)
 explains how to retain snapshots and resume a run.
 
 <div align="right"><a href="README.fa.md">فارسی</a></div>
@@ -73,8 +73,14 @@ appropriate `bin/` directory to `PATH` if your agent cannot find `revayat-novel`
 `doctor --json` reports the native build target, fonts, manifests, and optional
 tools it can find. Install Tesseract with English (`eng`) and Persian (`fas`)
 language packs for OCR as needed. LibreOffice (`soffice`) or Microsoft Word on
-Windows is needed to render Word documents for visual review. Their absence
-limits what you can verify; it does not prevent the core CLI from running.
+Windows is needed to render Word documents for visual review. The CLI checks
+fixed LibreOffice install paths in platform order. On Linux, it checks
+`/usr/bin`, `/bin`, then the package directories under `/usr/lib` and
+`/usr/lib64`. On Windows, it checks `C:\Program Files` before
+`C:\Program Files (x86)`. On macOS, it checks `/Applications`.
+Custom and portable LibreOffice installations outside those locations require a
+supported system install for this renderer. The core CLI runs without external
+renderers.
 
 ## CPU and GPU processing
 
@@ -84,6 +90,12 @@ Windows supports Vulkan or DirectX 12. Linux uses Vulkan. A missing hardware
 adapter or a failed dispatch falls back to CPU and reports the reason on stderr.
 OCR, document parsing, Word layout and language review use separate tools.
 This setting only controls computation inside Revayat Novel.
+
+Version 3.6.0 ships with an open [Snyk advisory for naga](https://security.snyk.io/vuln/SNYK-RUST-NAGA-7251687)
+through wgpu. Snyk lists no fixed version. The GPU path compiles only the
+bundled `scan.wgsl`. Pages supply pixels and cannot select a shader. The
+`embedded_shader_is_the_only_scan_program` test checks the call and the shader
+bytes. Keep the default CPU mode to skip this path.
 
     revayat-novel --device cpu clean-scan survey page.png
     revayat-novel --device gpu clean-scan run page.png --out clean.png
@@ -169,6 +181,24 @@ Persian line that starts with English. Prefix that line with `RLM` (`U+200F`) in
 plain text or automatic direction. Word uses paragraph RTL, logical start
 alignment and complex-script fonts; reversing strings would corrupt the text.
 
+### Review dialogue and inner speech
+
+Run `revayat-novel speech-review view work` to follow a quotation across
+paragraphs or inspect an italic passage. A reviewer decides whether each
+passage is speech, thought, narration, a title or still unclear. The
+[review file and commands](docs/decisions/speech-review.md#decision) keep
+those choices separate from the manuscript. After an edit, generate a fresh
+view. Unmarked speech still needs a human reading.
+
+### Prepare a reading edition
+
+Use the `revision` from `revayat-novel qa check work --json` to identify the
+book under review. A draft can have a revision while sign-off is incomplete.
+
+- Use `build --font-profile` to apply the [seven font roles](docs/decisions/font-profile.md#decision) from `work/font-profile.json`. Inspect the rendered pages for substituted fonts, joined letters and clipping.
+- Use `build --illustration-profile` for [reviewed lettering](docs/decisions/illustration-profile.md#decision). Supply a lossless PNG and a mask for each edited placement. The original stays in the package. A changed pixel outside the mask invalidates the edit.
+- To deliver a separate reading PDF, use `edition-pdf prepare`, `record` and `check` with the approved Word document. Check the actual link destinations and page images. Word-only delivery needs no separate PDF approval.
+
 ## CLI examples
 
 With `revayat-novel` on `PATH`, these are individual format and QA steps. They
@@ -177,14 +207,25 @@ extraction and the final build. Use `<command> --help` for supported options.
 
 ```text
 revayat-novel extract "book.epub" --out "work/book"
-revayat-novel web-import "https://example.org/novel/" --out "work/web-book"
+revayat-novel web-import "https://example.org/novel/chapter-01" --out "work/web-book"
 revayat-novel build "work/book" --out "output/edition.docx"
 revayat-novel doc-qa check --help
 revayat-novel persian-lint --check --style "excerpt.txt"
 revayat-novel eval-score --answers "evaluation-answers.json"
 ```
 
+Pass a single `.txt` or `.md` file to import UTF-8 plain text. Markdown
+characters are literal on this route. For a directory, save chapters as
+`.html` or `.htm` and use names such as `01.html` and `02.html` to establish
+lexical order.
+
 ## Logs and limits
+
+Keep work files in private storage or a dedicated folder outside your
+checkout. A new work folder created by intake inside a Git checkout gets a
+local ignore file. Check any preexisting work folder, separately placed logs,
+and render directories before staging. Keep original sources and review files
+out of version control.
 
 The coordinator writes a UTF-8 `translation_YYYY-MM-DD_HH-mm-ss_UTC.log` beside
 the Word file. Record intake, changes, refusal reasons, review results, and the
@@ -224,9 +265,16 @@ The book representation follows the layout-preservation idea in [BabelDOC](https
 
 ## Releases and tags
 
-When we push a new annotated tag such as `3.5.2`, the live Version badge updates automatically from [Git tags](https://github.com/KiaroSama/Revayat-Novel-Skill/tags). Download packages from [GitHub Releases](https://github.com/KiaroSama/Revayat-Novel-Skill/releases).
+After pushing, dispatch both [CI](https://github.com/KiaroSama/Revayat-Novel-Skill/actions/workflows/ci.yml)
+and [Sandbox validation](https://github.com/KiaroSama/Revayat-Novel-Skill/actions/workflows/sandbox-validation.yml)
+on the pushed branch. Check that both runs and the automatic Gitleaks scan
+passed for the exact commit before releasing from `main`.
 
-The release workflow signs binaries in the protected `revayat-novel-signing` GitHub Actions environment. The [signature verification instructions](docs/signing/README.md) cover Windows Authenticode, Linux Ed25519, `SHA256SUMS.txt` checksums, and the GitHub build provenance attestation.
+The live Version badge follows [Git tags](https://github.com/KiaroSama/Revayat-Novel-Skill/tags). Download packages from [GitHub Releases](https://github.com/KiaroSama/Revayat-Novel-Skill/releases).
+
+The release workflow signs binaries in the protected `revayat-novel-signing` GitHub Actions environment. During publication, it creates the supplied version tag at the build commit SHA if the tag is missing. An existing tag must point to that same commit.
+
+The [signature verification instructions](docs/signing/README.md) cover Windows Authenticode, Linux Ed25519, `SHA256SUMS.txt` checksums, and the GitHub build provenance attestation.
 
 Windows x64 benchmarks (median of five runs per command):
 

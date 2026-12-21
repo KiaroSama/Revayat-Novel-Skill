@@ -2,10 +2,15 @@
 use crate::{famorph, isolate_persian_line};
 use fancy_regex::{Captures, Regex, Replacer};
 use revayat_core::{
-    Block, BookDocument, InlineSpan, TextRun, parse_markup, prose, published_units, render_spans,
+    Block, BookDocument, InlineSpan, PublishedKind, TextRun, parse_markup, prose,
+    provenance::{PublishedText, visit_published_text},
+    render_spans,
 };
 use serde::Serialize;
-use std::{collections::BTreeMap, sync::LazyLock};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::LazyLock,
+};
 
 const LETTERS: &str = "ء-غف-يٮ-ۓۺ-ۿ";
 const WORD: &str = r"\pL\pN_";
@@ -46,7 +51,7 @@ pub fn mask_literals(text: &str) -> Result<(String, Vec<&str>), fancy_regex::Err
     let mut keep = Vec::new();
     let mut masked = String::new();
     let mut start = 0;
-    for found in rx!(LITERALS).find_iter(text) {
+    for found in rx!(format!(r"{LITERALS}|\x00")).find_iter(text) {
         let found = found?;
         masked.push_str(&text[start..found.start()]);
         masked.push_str(&format!("\0{}\0", keep.len()));
@@ -127,6 +132,13 @@ pub fn fix_prose(text: &str, options: &Options) -> Result<String, fancy_regex::E
     if options.ellipsis {
         text = replace(&text, rx!(r"\.{3,}"), "…")?;
     }
+    if options.persian_digits {
+        text = replace(
+            &text,
+            rx!(format!(r"(?<![{WORD}.:/\x00-])[0-9]+(?![{WORD}.:/\x00-])")),
+            |c: &Cap<'_>| c[0].chars().map(|c| digit(c, '0')).collect::<String>(),
+        )?;
+    }
     if options.punctuation {
         text = replace(
             &text,
@@ -166,13 +178,6 @@ pub fn fix_prose(text: &str, options: &Options) -> Result<String, fancy_regex::E
             }
             text = picked;
         }
-    }
-    if options.persian_digits {
-        text = replace(
-            &text,
-            rx!(format!(r"(?<![{WORD}.:/\x00-])[0-9]+(?![{WORD}.:/\x00-])")),
-            |c: &Cap<'_>| c[0].chars().map(|c| digit(c, '0')).collect::<String>(),
-        )?;
     }
     text = replace(&text, rx!(r"[ \t]{2,}"), " ")?;
     unmask_literals(&text, &keep)
@@ -245,7 +250,10 @@ pub struct Issue {
 }
 
 pub fn lint_text(text: &str) -> Result<Vec<Issue>, fancy_regex::Error> {
-    let plain = prose(text);
+    lint_prose(&prose(text), true)
+}
+
+fn lint_prose(plain: &str, local_quotes: bool) -> Result<Vec<Issue>, fancy_regex::Error> {
     let mut issues = Vec::new();
     if plain.trim().is_empty() {
         return Ok(issues);
@@ -256,27 +264,29 @@ pub fn lint_text(text: &str) -> Result<Vec<Issue>, fancy_regex::Error> {
             detail: detail.chars().take(160).collect(),
         })
     };
-    if rx!("[يكىـ٠-٩]").is_match(&plain)? {
+    if rx!("[يكىـ٠-٩]").is_match(plain)? {
         note(
             "arabic-forms",
             "Arabic yeh/kaf/tatweel or Arabic-Indic digits remain",
         );
     }
-    let (opens, closes) = (plain.matches('«').count(), plain.matches('»').count());
-    if opens != closes {
-        note(
-            "guillemets",
-            &format!("unbalanced Persian quotes: {opens} « vs {closes} »"),
-        );
+    if local_quotes {
+        let (opens, closes) = (plain.matches('«').count(), plain.matches('»').count());
+        if opens != closes {
+            note(
+                "guillemets",
+                &format!("unbalanced Persian quotes: {opens} « vs {closes} »"),
+            );
+        }
     }
     if plain.contains(['"', '“', '”']) {
         note("latin-quotes", "Latin quotation marks in Persian prose");
     }
-    if rx!(r"([،؛؟!])\1+").is_match(&plain)? {
+    if rx!(r"([،؛؟!])\1+").is_match(plain)? {
         note("double-punctuation", "repeated punctuation mark");
     }
     let mut prefix_notes = 0;
-    for m in prefix()?.captures_iter(plain.as_str()) {
+    for m in prefix()?.captures_iter(plain) {
         let m = m?;
         if !famorph::is_verb_form(&m[2]) {
             note(
@@ -292,7 +302,7 @@ pub fn lint_text(text: &str) -> Result<Vec<Issue>, fancy_regex::Error> {
             }
         }
     }
-    for m in suffix()?.captures_iter(plain.as_str()) {
+    for m in suffix()?.captures_iter(plain) {
         let m = m?;
         if matches!(&m[2], "تری" | "ترین") && !famorph::takes_comparative(&m[1], &m[2]) {
             note(
@@ -304,7 +314,7 @@ pub fn lint_text(text: &str) -> Result<Vec<Issue>, fancy_regex::Error> {
             );
         }
     }
-    if let Some(m) = rx!(format!(r"[{LETTERS}]{{2,}} +تر(?![{WORD}])")).find(&plain)? {
+    if let Some(m) = rx!(format!(r"[{LETTERS}]{{2,}} +تر(?![{WORD}])")).find(plain)? {
         note(
             "zwnj-comparative",
             &format!(
@@ -314,16 +324,16 @@ pub fn lint_text(text: &str) -> Result<Vec<Issue>, fancy_regex::Error> {
         );
     }
     let latin = plain.bytes().filter(u8::is_ascii_alphabetic).count();
-    let persian = rx!(r"[؀-ۿݐ-ݿﭐ-﷿ﹰ-﻿]").find_iter(&plain).count();
+    let persian = rx!(r"[؀-ۿݐ-ݿﭐ-﷿ﹰ-﻿]").find_iter(plain).count();
     if latin * 10 > (latin + persian) * 3
-        && let Some(m) = rx!(r"[A-Za-z][A-Za-z ,'’\-]{25,}").find(&plain)?
+        && let Some(m) = rx!(r"[A-Za-z][A-Za-z ,'’\-]{25,}").find(plain)?
     {
         let sample: String = m.as_str().chars().take(80).collect();
         note("untranslated", &format!("long Latin passage: {sample}"));
     } else if persian == 0 && latin > 0 {
         note("untranslated", "no Persian characters at all");
     }
-    if rx!(format!(r"[{LETTERS}][A-Za-z]|[A-Za-z][{LETTERS}]")).is_match(&plain)? {
+    if rx!(format!(r"[{LETTERS}][A-Za-z]|[A-Za-z][{LETTERS}]")).is_match(plain)? {
         note(
             "script-collision",
             "Latin and Persian letters with no separating space",
@@ -346,14 +356,137 @@ pub struct Report {
     pub by_code: BTreeMap<&'static str, usize>,
 }
 
+fn published_prose(text: PublishedText<'_>) -> Result<String, fancy_regex::Error> {
+    match text {
+        PublishedText::Plain(text) => Ok(prose(text)),
+        PublishedText::Runs(runs) => {
+            let mut visible = String::new();
+            for run in runs {
+                if run.verbatim || run.footnote_ref.is_some() {
+                    visible.push(' ');
+                } else if run.hyperlink.is_some() {
+                    visible.push_str(&blank_protected(&run.text, false)?);
+                } else {
+                    visible.push_str(&run.text);
+                }
+            }
+            Ok(prose(&visible))
+        }
+    }
+}
+
+fn quote_group_starts<'a>(blocks: &'a [Block], starts: &mut BTreeSet<&'a str>) {
+    let mut boundary = true;
+    for block in blocks {
+        match block {
+            Block::Paragraph { id, runs, .. } => {
+                if runs.iter().all(|run| run.text.trim().is_empty()) {
+                    continue;
+                }
+                if boundary {
+                    starts.insert(id);
+                }
+                boundary = false;
+            }
+            Block::Table { rows, .. } => {
+                for cell in rows.iter().flat_map(|row| &row.cells) {
+                    quote_group_starts(&cell.blocks, starts);
+                }
+                boundary = true;
+            }
+            Block::PageBreak { .. } => {}
+            _ => {
+                starts.insert(block.id());
+                boundary = true;
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct QuotationBalance {
+    open: Vec<String>,
+    unmatched: Vec<(String, &'static str)>,
+}
+
+impl QuotationBalance {
+    fn boundary(&mut self) {
+        self.unmatched.extend(
+            self.open
+                .drain(..)
+                .map(|id| (id, "opening Persian quote has no closing mark")),
+        );
+    }
+
+    fn scan(&mut self, id: &str, text: &str) {
+        for mark in text.matches(['«', '»']) {
+            if mark == "«" {
+                self.open.push(id.to_owned());
+            } else if self.open.pop().is_none() {
+                self.unmatched
+                    .push((id.to_owned(), "closing Persian quote has no opening mark"));
+            }
+        }
+    }
+}
+
 pub fn lint_book(book: &BookDocument) -> Result<Report, fancy_regex::Error> {
     let mut report = Report::default();
-    for unit in published_units(book) {
-        for issue in lint_text(&unit.text)? {
+    let mut group_starts = BTreeSet::new();
+    for chapter in &book.chapters {
+        quote_group_starts(&chapter.blocks, &mut group_starts);
+    }
+    for note in &book.footnotes {
+        quote_group_starts(&note.blocks, &mut group_starts);
+    }
+    let mut quotes = QuotationBalance::default();
+    let mut error = None;
+    visit_published_text(book, |id, kind, text, _, _| {
+        if error.is_some() {
+            return;
+        }
+        let independent = !matches!(kind, PublishedKind::Paragraph | PublishedKind::Footnote);
+        if independent || group_starts.contains(id) {
+            quotes.boundary();
+        }
+        let issues = match published_prose(text).and_then(|plain| {
+            if revayat_core::layout::non_prose(&plain).is_some() {
+                return Ok(Vec::new());
+            }
+            quotes.scan(id, &plain);
+            lint_prose(&plain, false)
+        }) {
+            Ok(issues) => issues,
+            Err(source) => {
+                error = Some(source);
+                return;
+            }
+        };
+        for issue in issues {
             *report.by_code.entry(issue.code).or_default() += 1;
             report.findings.push(Finding {
-                unit: unit.id.clone(),
+                unit: id.into(),
                 issue,
+            });
+        }
+        if independent {
+            quotes.boundary();
+        }
+    });
+    if let Some(error) = error {
+        return Err(error);
+    }
+    quotes.boundary();
+    let mut seen = BTreeSet::new();
+    for (id, detail) in quotes.unmatched {
+        if seen.insert(id.clone()) {
+            *report.by_code.entry("guillemets").or_default() += 1;
+            report.findings.push(Finding {
+                unit: id,
+                issue: Issue {
+                    code: "guillemets",
+                    detail: detail.into(),
+                },
             });
         }
     }
@@ -368,36 +501,50 @@ pub struct Changes {
 }
 
 pub fn fix_book(book: &mut BookDocument, options: &Options) -> Result<Changes, fancy_regex::Error> {
-    fn fix_runs(runs: &mut [TextRun], options: &Options) -> Result<bool, fancy_regex::Error> {
+    fn fix_runs(runs: &mut Vec<TextRun>, options: &Options) -> Result<bool, fancy_regex::Error> {
+        let protected =
+            |run: &TextRun| run.verbatim || run.hyperlink.is_some() || run.footnote_ref.is_some();
         let mut spans: Vec<_> = runs
             .iter()
             .map(|run| InlineSpan {
                 text: run.text.clone(),
                 bold: run.bold,
                 italic: run.italic,
-                verbatim: run.hyperlink.is_some(),
+                verbatim: run.verbatim || run.hyperlink.is_some(),
                 footnote: run.footnote_ref.clone(),
+                protected_run: None,
             })
             .collect();
         fix_spans(&mut spans, options)?;
-        if let Some(first) = spans.first_mut() {
-            let mut whole = String::from(&first.text);
-            for run in runs.iter().skip(1) {
-                whole.push_str(&run.text);
-            }
-            if revayat_core::starts_with_latin_in_persian_line(&whole)
-                && !whole.starts_with(revayat_core::RLM)
-            {
-                first.text.insert_str(0, "\u{200f}\u{2067}");
-                if let Some(last) = spans.last_mut() {
-                    last.text.push(revayat_core::PDI);
-                }
-            }
-        }
-        let mut changed = false;
+        let whole: String = spans.iter().map(|span| span.text.as_str()).collect();
+        let isolate = revayat_core::starts_with_latin_in_persian_line(&whole)
+            && !whole.starts_with(revayat_core::RLM);
+        let mut changed = isolate;
         for (run, span) in runs.iter_mut().zip(spans) {
             changed |= run.text != span.text;
             run.text = span.text;
+        }
+        if isolate {
+            let opening = "\u{200f}\u{2067}";
+            if let Some(first) = runs.first_mut().filter(|run| !protected(run)) {
+                first.text.insert_str(0, opening);
+            } else {
+                runs.insert(
+                    0,
+                    TextRun {
+                        text: opening.into(),
+                        ..Default::default()
+                    },
+                );
+            }
+            if let Some(last) = runs.last_mut().filter(|run| !protected(run)) {
+                last.text.push(revayat_core::PDI);
+            } else {
+                runs.push(TextRun {
+                    text: revayat_core::PDI.to_string(),
+                    ..Default::default()
+                });
+            }
         }
         Ok(changed)
     }
@@ -438,6 +585,22 @@ pub fn fix_book(book: &mut BookDocument, options: &Options) -> Result<Changes, f
         Ok(())
     };
     fix_title("title", &mut next.title)?;
+    for section in &mut next.sections {
+        let running_ids: Vec<_> = section
+            .running_text()
+            .map(|(id, kind, _)| (id, kind))
+            .collect();
+        for (id, kind) in running_ids {
+            let authored = match kind {
+                PublishedKind::Header => &mut section.furniture.header,
+                PublishedKind::Footer => &mut section.furniture.footer,
+                _ => continue,
+            };
+            if let Some(text) = authored.as_mut() {
+                fix_title(&id, text)?;
+            }
+        }
+    }
     for chapter in &mut next.chapters {
         fix_title(&chapter.id, &mut chapter.title)?;
     }

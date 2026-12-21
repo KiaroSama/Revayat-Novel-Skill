@@ -7,6 +7,7 @@ use std::{
 
 use image::{ImageFormat, ImageReader};
 use revayat_core::{AssetRecord, Block, TextRun, sha256_bytes};
+use serde::Serialize;
 
 use crate::{
     IngestError,
@@ -16,6 +17,50 @@ use crate::{
 pub(crate) const MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
 pub(crate) const MAX_PIXELS: u64 = 40_000_000;
 pub(crate) const MAX_TEXT_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const OCR_DERIVATIONS: &str = "ocr-derivations.json";
+
+pub(crate) fn pdf_derivations_name(source_sha256: &str) -> String {
+    format!("pdf-derivations-{source_sha256}.json")
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub(crate) struct ImageDerivation {
+    pub source_asset_sha256: String,
+    pub output_asset_sha256: String,
+    pub display_emu: [u64; 2],
+    pub basis: DerivationBasis,
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum DerivationBasis {
+    DecodedPdfImage {
+        transform_bits: [u64; 6],
+    },
+    NativePdfCrop {
+        bounds_px: [u32; 4],
+        review_sha256: String,
+    },
+}
+
+pub(crate) fn write_derivations(
+    path: &Path,
+    source_sha256: &str,
+    records: &std::collections::BTreeSet<ImageDerivation>,
+) -> Result<(), IngestError> {
+    if !records.is_empty() {
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "schema": "revayat-novel/image-derivations@1",
+            "source_sha256": source_sha256,
+            "records": records,
+        }))?;
+        if bytes.len() as u64 > MAX_TEXT_BYTES {
+            return Err(IngestError::Limit("image derivation evidence size"));
+        }
+        write_new(path, &bytes)?;
+    }
+    Ok(())
+}
 
 #[cfg(test)]
 #[path = "../tests/internal/asset_contracts.rs"]
@@ -38,6 +83,11 @@ pub(crate) fn read_file(path: &Path, limit: u64) -> Result<Vec<u8>, IngestError>
         return Err(IngestError::Limit("file size"));
     }
     Ok(bytes)
+}
+
+pub fn read_utf8_text(path: &Path) -> Result<String, IngestError> {
+    String::from_utf8(read_file(path, MAX_TEXT_BYTES)?)
+        .map_err(|error| invalid("UTF-8 text", error.utf8_error().to_string()))
 }
 
 /// Publish new source material or confirm identical bytes from a previous attempt.

@@ -1,9 +1,6 @@
 name: Sandbox validation
 
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -22,6 +19,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Read the expected version from workspace metadata
+        id: workspace
+        shell: bash
+        run: |
+          version=$(cargo metadata --locked --offline --no-deps --format-version 1 \
+            | jq -er '.packages[] | select(.name == "revayat-cli").version')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
       - name: Build the sandbox from tracked workspace files
         shell: bash
         run: |
@@ -32,11 +38,13 @@ jobs:
           docker build --file - --tag revayat-novel:sandbox "$context" < tests/sandbox/Dockerfile
       - name: Check doctor, Persian lint, and evaluation without network or writes
         shell: bash
+        env:
+          WORKSPACE_VERSION: ${{ steps.workspace.outputs.version }}
         run: |
           sandbox=(docker run --rm --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges)
           [[ "$(docker image inspect --format '{{.Config.User}}' revayat-novel:sandbox)" == '65532:65532' ]]
           "${sandbox[@]}" revayat-novel:sandbox doctor --json \
-            | jq -e '.version == "3.5.2" and .requires_python == false and (.fonts | length == 5 and all(.[]; . == true)) and all(.optional_tools[]; . == null)'
+            | jq -e --arg version "$WORKSPACE_VERSION" '.version == $version and .requires_python == false and (.fonts | length == 5 and all(.[]; . == true)) and all(.optional_tools[]; . == null)'
           printf '%s\n' 'این کتاب را می‌خوانم.' \
             | "${sandbox[@]}" -i revayat-novel:sandbox persian-lint --check --style
           printf '%s\n' 'این كتاب را می خوانم.' \

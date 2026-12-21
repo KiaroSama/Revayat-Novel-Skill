@@ -49,8 +49,18 @@ pub fn run_with_bin(
             }
         }
     }
+    if path.is_some() && scope != Scope::Project {
+        return Err(InstallError::Arguments(
+            "--path requires explicit --scope project".into(),
+        ));
+    }
     let resolved;
     let base = if scope == Scope::User {
+        if !home.is_absolute() {
+            return Err(InstallError::Arguments(
+                "User scope requires an absolute home".into(),
+            ));
+        }
         home
     } else if let Some(path) = path {
         resolved = project.join(path);

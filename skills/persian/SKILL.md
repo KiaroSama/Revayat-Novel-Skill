@@ -93,7 +93,9 @@ first use. Details and genres (letters, posts, SEO, explanations): `references/p
 
 ## Persian mechanics and documents
 
-Use the Rust CLI on UTF-8 text. Run the check first and inspect changes before replacing originals.
+Use the Rust CLI on UTF-8 text. Run the check first and inspect changes before
+replacing originals. Keep authored Arabic quotations in their original
+letterforms by checking the surrounding Persian separately.
 
     revayat-novel persian-lint --check --style FILE
     revayat-novel persian-lint --fix FILE

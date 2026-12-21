@@ -14,13 +14,11 @@ Carry through the source's dimensions, margins, orientation and authored section
 
 Everything below is a real Word structure, not a visual imitation.
 
-**Ordered tables.** Ordinary Book IR blocks retain their cell coordinates and
-spans. Multiple paragraphs, drawings, note markers and source-break events are
-written in order inside the owning cell; nested tables retain their immediate
-parent-cell ownership. See [docx-intake-integrity.md](docx-intake-integrity.md)
-for native intake refusals and separate-workspace migration. A cell-scoped hard
-break is emitted when retained by the writer, but final pagination remains the
-viewer’s layout decision.
+**Ordered tables.** A `Block::Table` in Book IR records rows, cell spans,
+grid offsets and header rows. The writer emits each cell's blocks in order,
+including nested tables, drawings, authored blank paragraphs and page or
+scene controls. Keep blank cells and verify their row and column positions
+against the source.
 
 **Right-to-left, at three levels.** `w:bidi` in the section properties makes the
 section RTL; `w:bidi` on each paragraph sets its base direction; `w:rtl` on each
@@ -120,7 +118,7 @@ control-bearing source labels; this is not universal hyperlink translation QA.
 
 ## Verifying the result
 
-Run `revayat-novel qa docx <candidate.docx> --work <work>` against the actual output and Book IR. Use `revayat-novel render-qa <candidate.docx> --out <render-dir>` for a Word or LibreOffice render. Inspect the pages and follow [review evidence and delivery](review-contracts.md) before running `revayat-novel doc-qa check <candidate.docx> --work <work>`.
+Run `revayat-novel qa docx <candidate.docx> --work <work> --json` against the actual output and Book IR. Review the top-level `findings` and `counts`, including any `font-embedding` error. A missing font part can refuse before the report. Check the specific stderr diagnostic and [the findings guide](findings.md). Use `revayat-novel render-qa <candidate.docx> --out <render-dir>` for a Word or LibreOffice render. Inspect the pages and follow [review evidence and delivery](review-contracts.md) before running `revayat-novel doc-qa check <candidate.docx> --work <work>`.
 
 ```bash
 revayat-novel qa docx --help
@@ -184,6 +182,49 @@ dots, line shifts and lost contrasts at normal reading size. If the standard
 builder cannot reproduce a role, document the gap and validate the custom
 layout separately. Do not claim a clean native sign-off for a custom file.
 
+### Build an approved font profile
+
+Save the approved map as `font-profile.json` in the work directory. Use the
+schema `revayat-novel/font-profile@1`, the current published `revision`, and
+`font_pack` set to `Vazirmatn-33.003-OFL-1.1`. Get the top-level `revision`
+from `revayat-novel qa check work --json` and check the map against that
+revision before updating it. An unfinished draft can report its revision
+while still failing the sign-off check.
+
+Provide `roles` entries for `title`, `chapter_opening`, `body`, `spoken`,
+`thought`, `credits`, and `linked`. Each entry has a target `face` of
+`light`, `regular`, `medium`, or `bold`, an integer `size_half_points`
+between 14 and 144, an `italic` boolean, and an `alignment` of `start` or
+`center`. Centered alignment is available on title, opening, and credits.
+Include a `source` object with a brief `evidence` note and the source
+`family`, `size_half_points`, `weight`, `italic`, and `alignment` where
+observable.
+
+The title, headings, body, and linked text have their roles by default.
+Use `blocks` to assign other roles by Book IR block ID. Links keep the
+`linked` face and surrounding paragraph alignment. Authored bold and
+italic spans retain their emphasis. Keep within-paragraph role changes that
+need more than linked text and emphasis for a separately checked layout.
+
+```text
+revayat-novel build work --out edition.docx --font-profile
+revayat-novel qa docx edition.docx --work work --font-profile
+revayat-novel render-qa edition.docx --work work --out render
+```
+
+The package check verifies the actual role formatting against the sidecar.
+The QA flag requires the approved profile to be recorded in the DOCX.
+Ordinary package QA selects the profile recorded in the DOCX, so an unused
+work-directory profile can stay in place when you check a default build.
+The render check reads the font programs used by visible PDF glyphs and
+verifies each page raster. It returns a `font_review` object for the
+independent editor. On the exact PDF and rasters, check each applied role for
+joined glyphs, dots, clipping, posture, alignment, and unintended font
+fallback. Save the object as `work/font-review.json`, fill in the reviewer,
+and record the result in `glyphs_verified` and `fallback_observed`. Keep
+the returned digests and role list intact. An incomplete review, fallback,
+or changed profile, document, PDF, or raster prevents delivery.
+
 ## Illustrated pages
 
 Keep the original assets intact in the book. For a requested lettering edit,
@@ -207,6 +248,92 @@ Exclude faces, publisher marks, rules and any surviving artwork.
    and disclose which text is part of the image. Keep its checks separate
    from the original-asset check. Never certify the edited copy using evidence
    from a different build.
+
+For an opt-in edition, save the edited PNG and its eight-bit grayscale PNG
+mask in `work/illustrations/`. Use white pixels for the approved lettering
+area and black pixels for protected art. Keep the source at native resolution
+with its existing Book IR drawing dimensions. The verifier accepts upright,
+eight-bit PNG, JPEG and BMP originals. Keep the displayed color profile and
+gamma, and use a single-frame edited PNG.
+
+Record the approved placement in `work/illustration-profile.json`. Copy
+`revision` from `revayat-novel qa check <work> --json`. Use the image block ID,
+asset ID, original asset SHA-256, native pixel size and drawing size in EMUs
+from `book.json`. Use SHA-256 of the exact bytes saved for the edited PNG and
+mask. Set `translated_text` to the approved lettering, `accessible_description`
+to its description for assistive technology, and `reviewer` to the person who
+checked that edit. The profile has this shape.
+
+```json
+{
+  "schema": "revayat-novel/illustration-profile@1",
+  "book_revision": "<current revision>",
+  "placements": [{
+    "block_id": "<image block ID>", "asset_id": "<source asset ID>",
+    "original_sha256": "<SHA-256>", "dimensions_px": [1200, 800],
+    "display_emu": [5715000, 3810000],
+    "edited_png": "lettering.png", "edited_sha256": "<SHA-256>",
+    "mask_png": "lettering-mask.png", "mask_sha256": "<SHA-256>",
+    "translated_text": "<approved lettering>",
+    "accessible_description": "<description of the lettering and artwork>",
+    "reviewer": "<reviewer name>"
+  }]
+}
+```
+
+Build with `revayat-novel build <work> --out <edition.docx> --illustration-profile`.
+Check the package with `revayat-novel qa docx <edition.docx> --work <work>
+--illustration-profile`. This flag requires the approved profile stamp in
+the DOCX even if its stamp is missing.
+Then run `revayat-novel render-qa <edition.docx> --work <work> --out <render>`.
+Save the returned `illustration_review` object as
+`work/illustration-render-review.json`. Fill in the reviewer and confirm each
+check only after examining every listed placement on the exact rendered pages.
+The stage review checks this receipt alongside the render evidence.
+
+## Review the optional reading PDF
+
+Complete Word delivery review first. If delivery includes a reading PDF, give
+the reviewer the exact final PDF and the approved DOCX. Export bookmarks for
+visible headings, keep internal and external links active, and leave both
+files in place after review. Review intended chapter navigation directly when
+the chapter title appears only in metadata. The automatic check uses visible
+heading blocks to determine which outlines are required. For titles supplied
+by the source navigation alone, the editable document creates a linked
+contents entry without adding a visible heading. The reading PDF must keep
+those links, and the reviewer checks that they reach each chapter opening.
+
+```text
+revayat-novel edition-pdf prepare work --docx edition.docx --pdf reading.pdf --out reading-review
+revayat-novel edition-pdf record work --review reading-review/review.json
+revayat-novel edition-pdf check work --docx edition.docx --pdf reading.pdf
+```
+
+The preparation command writes page PNGs and a render-evidence JSON in the
+chosen directory below the reading PDF's directory. It prints a JSON object
+with a `review` and any applicable `font_review` and `artwork_review`
+templates. Use a separate raster directory for each changed export.
+
+Save the `review` object as `reading-review/review.json`. Enter the reviewer's
+name and confirm `checked_navigation`, `checked_pages` and `checked_lineage`
+once the reviewer has opened the PDF, checked the map against every physical
+page, followed the links and bookmarks to their intended targets, and traced
+the export to the approved Word file. Check link destinations even when the
+visible label stayed the same. Leave the recorded paths and digests intact.
+
+If a profile template is present, check its pages and fill in its review claims
+as for a Word render. Save each completed profile review in a separate JSON
+file. Set `font_review` or `artwork_review` in `review.json` to an object with
+an absolute `path` to the completed review file and its lowercase `sha256`.
+The proof checks the exact PDF and ordered page raster digests in each review.
+On PowerShell, `(Get-FileHash -Algorithm SHA256 <review-file>).Hash.ToLowerInvariant()`
+computes the digest. Keep these files with the raster evidence.
+
+The record command saves `work/edition-proof.json` after checking the PDF
+evidence and existing Word approval. Run `edition-pdf check` on the exact pair
+immediately before delivery. Repeat the independent review after changing the
+PDF or rebuilding the DOCX. For Word-only delivery, use the existing Word
+sign-off and package checks.
 
 ## A PDF of the finished book
 

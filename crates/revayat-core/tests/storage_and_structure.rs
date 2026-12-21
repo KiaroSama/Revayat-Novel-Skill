@@ -5,6 +5,46 @@ use revayat_core::*;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
+fn atomic_writers_case() -> TestResult {
+    let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    let destination = dir.path().join(BOOK_FILENAME);
+    fs::create_dir(&destination)?;
+    fs::write(destination.join("marker"), b"existing destination")?;
+    let book = BookDocument::new(SourceFormat::Text, sha256_bytes(b"source"), "Book", "en");
+    assert!(matches!(
+        save_book(&destination, &book),
+        Err(CoreError::Io {
+            operation: "replace",
+            ..
+        })
+    ));
+    assert_eq!(
+        fs::read(destination.join("marker"))?,
+        b"existing destination"
+    );
+    assert_eq!(fs::read_dir(dir.path())?.count(), 2);
+    Ok(())
+}
+
+#[test]
+fn atomic_writers_control() -> TestResult {
+    let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    let path = dir.path().join(BOOK_FILENAME);
+    let book = BookDocument::new(SourceFormat::Text, sha256_bytes(b"source"), "Book", "en");
+    save_book(&path, &book)?;
+    let unchanged = fs::read(&path)?;
+    update_book(&path, |_| Ok(()))?;
+    assert_eq!(fs::read(&path)?, unchanged);
+    update_book(&path, |book| {
+        book.title = "Revised".into();
+        Ok(())
+    })?;
+    assert_ne!(fs::read(&path)?, unchanged);
+    assert_eq!(load_book(&path)?.title, "Revised");
+    Ok(())
+}
+
+#[test]
 fn replace_book_requires_current_source_and_failed_commit_leaves_previous_bytes() -> TestResult {
     let work = tempfile::tempdir()?;
     let path = work.path().join(BOOK_FILENAME);
@@ -195,6 +235,88 @@ fn list_labels_and_page_geometry_reject_invalid_layout_values() -> TestResult {
         ));
     }
     assert!(PageGeometry::from_points(100.0, 100.0, [50.0; 4]).is_err());
+    Ok(())
+}
+
+#[test]
+fn table_guide_case() -> TestResult {
+    let book = book_with_nested_table();
+    for field in ["tables", "events"] {
+        let mut invalid = serde_json::to_value(&book)?;
+        invalid[field] = serde_json::json!([]);
+        assert!(BookDocument::from_json(serde_json::to_vec(&invalid)?).is_err());
+    }
+    let native = include_str!("../../../skills/revayat-novel/references/native-docx.md");
+    let intake = include_str!("../../../skills/revayat-novel/references/docx-intake-integrity.md");
+    for guide in [native, intake] {
+        assert!(guide.contains("Block::Table"));
+        assert!(!guide.contains("optional validated `tables` inventory"));
+        assert!(!guide.contains("Ordered `table` events"));
+    }
+    Ok(())
+}
+
+fn book_with_nested_table() -> BookDocument {
+    let mut book = BookDocument::new(
+        SourceFormat::Docx,
+        sha256_bytes(b"synthetic"),
+        "Tables",
+        "en",
+    );
+    let inner = Block::Table {
+        id: "inner".into(),
+        rows: vec![TableRow {
+            cells: vec![TableCell {
+                blocks: vec![Block::Paragraph {
+                    id: "blank".into(),
+                    runs: vec![],
+                    style: None,
+                    align: None,
+                    rtl: false,
+                }],
+                ..TableCell::default()
+            }],
+            ..TableRow::default()
+        }],
+    };
+    book.chapters.push(Chapter {
+        id: "chapter".into(),
+        index: 1,
+        title: "Grids".into(),
+        blocks: vec![Block::Table {
+            id: "outer".into(),
+            rows: vec![TableRow {
+                cells: vec![TableCell {
+                    grid_span: Some(2),
+                    row_span: Some(1),
+                    blocks: vec![inner],
+                }],
+                grid_before: 1,
+                grid_after: 0,
+                header: true,
+            }],
+        }],
+        ..Chapter::default()
+    });
+    book
+}
+
+#[test]
+fn table_guide_control() -> TestResult {
+    let book = book_with_nested_table();
+    let wire = book.to_json()?;
+    let json: serde_json::Value = serde_json::from_str(&wire)?;
+    let outer = &json["chapters"][0]["blocks"][0];
+    let row = &outer["rows"][0];
+    assert_eq!(outer["type"], "table");
+    assert_eq!(row["grid_before"], 1);
+    let cell = &row["cells"][0];
+    assert_eq!(cell["grid_span"], 2);
+    assert_eq!(cell["row_span"], 1);
+    let blank = &cell["blocks"][0]["rows"][0]["cells"][0]["blocks"][0];
+    assert_eq!(blank["type"], "paragraph");
+    assert_eq!(blank["runs"], serde_json::json!([]));
+    assert_eq!(BookDocument::from_json(wire)?, book);
     Ok(())
 }
 

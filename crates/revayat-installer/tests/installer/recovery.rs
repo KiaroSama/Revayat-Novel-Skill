@@ -1,6 +1,87 @@
 use super::*;
 use revayat_installer::install_with_bin;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+fn recovery_snapshot(path: &Path) -> std::io::Result<BTreeMap<PathBuf, Option<Vec<u8>>>> {
+    let mut snapshot = BTreeMap::new();
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        let member = entry.path();
+        if entry.file_type()?.is_dir() {
+            snapshot.insert(member.clone(), None);
+            snapshot.extend(recovery_snapshot(&member)?);
+        } else {
+            snapshot.insert(member.clone(), Some(fs::read(member)?));
+        }
+    }
+    Ok(snapshot)
+}
+
+#[test]
+fn receipt_conflict_case() -> Result<(), Box<dyn Error>> {
+    for phase in ["prepared", "rolled_back"] {
+        let f = Fixture::new()?;
+        fs::create_dir(f.base.join(".codex"))?;
+        fs::create_dir(f.base.join(".claude"))?;
+        fs::write(f.base.join("AGENTS.md"), b"Local instructions\n")?;
+        install(f.options(Agent::All, Scope::Project, false))?;
+        fs::write(f.source.join("SKILL.md"), b"second")?;
+        let installed = install(f.options(Agent::All, Scope::Project, true))?;
+        let receipt = installed.receipt.ok_or("missing receipt")?;
+        let mut record: Value = serde_json::from_slice(&fs::read(&receipt)?)?;
+        record["phase"] = json!(phase);
+        let journal = f.state().join("journal.json");
+        fs::write(&journal, serde_json::to_vec(&record)?)?;
+        let before = recovery_snapshot(&f.base)?;
+
+        assert!(
+            matches!(recover(&f.base), Err(InstallError::Conflict(path)) if path == receipt),
+            "{phase}"
+        );
+        assert!(
+            recovery_snapshot(&f.base)? == before,
+            "{phase} mutated the tree"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn receipt_conflict_control() -> Result<(), Box<dyn Error>> {
+    for prepared in [false, true] {
+        let f = Fixture::new()?;
+        install(f.options(Agent::Codex, Scope::Project, false))?;
+        fs::write(f.source.join("SKILL.md"), b"second")?;
+        let installed = install(f.options(Agent::Codex, Scope::Project, true))?;
+        let receipt = installed.receipt.ok_or("missing receipt")?;
+        let journal = f.state().join("journal.json");
+        if prepared {
+            let mut record: Value = serde_json::from_slice(&fs::read(&receipt)?)?;
+            record["phase"] = json!("prepared");
+            fs::remove_file(&receipt)?;
+            fs::write(&journal, serde_json::to_vec(&record)?)?;
+        } else {
+            fs::copy(&receipt, &journal)?;
+        }
+
+        let recovered = recover(&f.base)?.ok_or("missing recovery")?;
+        assert_eq!(recovered.committed, !prepared);
+        assert_eq!(recovered.receipt.as_ref(), Some(&receipt));
+        assert!(!recovered.cleanup_pending && !journal.exists());
+        let expected = if prepared {
+            b"first".as_slice()
+        } else {
+            b"second"
+        };
+        assert_eq!(
+            fs::read(installed.destinations[0].join("SKILL.md"))?,
+            expected
+        );
+        assert!(recover(&f.base)?.is_none());
+    }
+    Ok(())
+}
 
 #[test]
 fn untrusted_journal_cannot_redirect_an_install_or_its_backup() -> Result<(), Box<dyn Error>> {

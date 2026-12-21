@@ -25,24 +25,16 @@ logging in the output directory before continuing translation. Do not silently
 redirect to a global profile, skill installation, AppData or a different project.
 On delivery, close the log and include its path alongside the translated file.
 
-Set `REVAYAT_NOVEL_LOG_DIR` to this same directory for supplemental per-command
-logs. In PowerShell: `$env:REVAYAT_NOVEL_LOG_DIR = $OUTPUT_DIR`; in a POSIX shell:
-`export REVAYAT_NOVEL_LOG_DIR="$OUTPUT_DIR"`. CLI logs record runtime outcomes,
-not the agent's translation/review reasoning; the workflow log is still required.
-Without this setting the CLI does not invent a global log directory. Console
-logging warnings must be recorded and resolved by the using agent.
+Pass `--log-dir <directory>` to request supplemental CLI logs alongside the
+workflow log. Each command writes a UTF-8
+`logs/revayat-novel_YYYY-MM-DD_HH-mm-ss_UTC.log` in that directory. The CLI
+uses a unique suffix on collision and records a timestamp, level, command
+name, and a result or fixed error code.
 
-Supplemental files are exclusively created as
-`revayat-novel_YYYY-MM-DD_HH-mm-ss_UTC.log` (unique suffix on collision), UTF-8,
-with `[YYYY-MM-DD HH:mm:ss UTC] [LEVEL] [pipeline] Message` entries. The dispatcher
-records a finite stage identity; expected refusals record only an allowlisted
-cause/error type. Native extraction events record bounded block/note/asset
-counts through exact static message templates. No raw arguments, paths, reports,
-exception bodies, environment values or manuscript text enter these logs.
-Nested dispatch writes one file, and the owned handler closes/restores module
-logging on exit. Logs are retained without automatic pruning; there is no
-payload-dump verbosity mode. For support, manually review and sanitize the one
-relevant log rather than upload the translation workspace.
+The CLI writes operational diagnostics only when requested. If creation or
+writing fails, it emits one warning on stderr and preserves the command's
+result and stdout. Restore logging at the requested location when possible.
+Keep the agent's workflow log current and review log content before sharing.
 
 ## Preserve page and book dimensions
 

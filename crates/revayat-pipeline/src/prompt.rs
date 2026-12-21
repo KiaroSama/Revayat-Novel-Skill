@@ -6,7 +6,10 @@ use std::{
 };
 
 use revayat_core::{BookDocument, base_of, plain_text, sha256_bytes};
-use revayat_persian::glossary::{self, Glossary};
+use revayat_persian::{
+    glossary::{self, Glossary},
+    glossentry,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -42,6 +45,12 @@ pub struct PromptBinding {
     neighbors: u8,
 }
 
+impl PromptBinding {
+    pub(crate) fn glossary_input(&self) -> Option<&Path> {
+        self.glossary.as_ref().map(|file| file.path.as_path())
+    }
+}
+
 fn read(path: &Path, kind: &'static str) -> Result<(PromptFile, String), PipelineError> {
     let path = path
         .canonicalize()
@@ -73,6 +82,7 @@ pub(crate) struct PromptSource {
     pub binding: Option<PromptBinding>,
     pub(crate) glossary: Option<Glossary>,
     voice: Option<String>,
+    source_language: String,
     units: Vec<SourceUnit>,
     indices: BTreeMap<String, usize>,
 }
@@ -105,12 +115,7 @@ impl PromptSource {
                 let mut parsed: Glossary = serde_json::from_str(&data).map_err(|_| {
                     PipelineError::Workflow("invalid worksheet glossary JSON".into())
                 })?;
-                let mut ids = BTreeSet::new();
-                if parsed.schema != "revayat-novel/glossary@1"
-                    || parsed
-                        .entries
-                        .iter()
-                        .any(|entry| entry.id.is_empty() || !ids.insert(entry.id.as_str()))
+                if glossentry::validate(&parsed).is_err()
                     || !glossary::voice_problems(&parsed).is_empty()
                 {
                     return Err(PipelineError::Workflow(
@@ -135,6 +140,7 @@ impl PromptSource {
             binding,
             glossary,
             voice: voice.map(|(_, text)| text),
+            source_language: book.language.clone(),
             units,
             indices,
         })
@@ -232,16 +238,33 @@ impl PromptSource {
             let prose = glossary::prose_of(&text).map_err(|_| {
                 PipelineError::Workflow("cannot select worksheet glossary terms".into())
             })?;
-            let entries = glossary::entries_for_text(glossary, &prose, 0);
+            let entries = glossary::entries_for_source(glossary, &prose, 0, &self.source_language);
             let ids = owned
                 .into_iter()
                 .map(|index| self.units[index].id.as_str())
                 .collect::<Vec<_>>();
+            let mut terms = glossary::render_term_table(&entries, &glossary.policy, &ids);
+            let ambiguous = glossary::ambiguous_source_terms(
+                glossary,
+                &text,
+                &self.source_language,
+            )
+            .map_err(|_| {
+                PipelineError::Workflow("cannot review ambiguous worksheet glossary terms".into())
+            })?;
+            if !ambiguous.is_empty() {
+                if !terms.is_empty() {
+                    terms.push_str("\n\n");
+                }
+                terms.push_str("Check these ambiguous source terms in context. ");
+                terms.push_str(&ambiguous.join(", "));
+            }
             (
-                glossary::render_term_table(&entries, &glossary.policy, &ids),
-                glossary::render_voice_cards(glossary, &text).map_err(|_| {
-                    PipelineError::Workflow("cannot select worksheet voice cards".into())
-                })?,
+                terms,
+                glossary::render_source_voice_cards(glossary, &text, &self.source_language)
+                    .map_err(|_| {
+                        PipelineError::Workflow("cannot select worksheet voice cards".into())
+                    })?,
             )
         } else {
             (String::new(), String::new())

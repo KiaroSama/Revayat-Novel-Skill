@@ -4,6 +4,8 @@
 use fancy_regex::{Captures, Regex, Replacer};
 use indexmap::IndexMap;
 
+use crate::famorph;
+
 pub type Stats = IndexMap<&'static str, usize>;
 use std::sync::LazyLock;
 
@@ -52,7 +54,7 @@ fn fa_context(c: char) -> bool {
 
 fn mask(text: &str) -> Result<(String, Vec<&str>), Error> {
     let protected = rx!(
-        r"(?sm)```.*?```|`[^`\n]*`|^(?: {4,}|\t)[^\s\x1c-\x1f][^\r\n]*$|(?:https?://|www\.)[^\s\x1c-\x1f]+|[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}|\bv\d+(?:\.\d+)+\b|\b\d+(?:\.\d+){2,}\b"
+        r"(?sm)```.*?```|`[^`\n]*`|^(?: {4,}|\t)[^\s\x1c-\x1f][^\r\n]*$|(?:https?://|www\.)[^\s\x1c-\x1f]+|[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}|\bv\d+(?:\.\d+)+\b|\b\d+(?:\.\d+){2,}\b|\x00"
     );
     let mut spans = Vec::new();
     let mut out = String::new();
@@ -68,15 +70,18 @@ fn mask(text: &str) -> Result<(String, Vec<&str>), Error> {
     Ok((out, spans))
 }
 
-fn restore(text: &str, spans: Vec<&str>) -> String {
+fn restore(text: &str, spans: Vec<&str>) -> Result<String, Error> {
     let mut parts = text.split('\0');
     let mut out = parts.next().unwrap_or_default().to_owned();
     let mut spans = spans.into_iter();
     for part in parts {
-        out.push_str(spans.next().unwrap_or_default());
+        out.push_str(spans.next().ok_or(Error::LiteralMask)?);
         out.push_str(part);
     }
-    out
+    if spans.next().is_some() {
+        return Err(Error::LiteralMask);
+    }
+    Ok(out)
 }
 
 fn bump(stats: &mut Stats, key: &'static str, n: usize) {
@@ -302,12 +307,14 @@ pub fn normalize(text: &str, digits: Digits) -> Result<(String, Stats), Error> {
         rx!(format!(r"(?<=[{PL}‌])\.{{3,}}")),
         "…",
     )?;
-    replace(
+    conditional(
         &mut masked,
         &mut stats,
         "zwnj_mi_prefix",
-        rx!(format!(r"(?<![{PL}‌])(نمی|می)[ \t]+(?=[{PL}])")),
-        "${1}‌",
+        rx!(format!(
+            r"(?<![{PL}‌])(نمی|می)[ \t]+([{PL}]+)(?![\pL\pN\pM_‌])"
+        )),
+        |c| famorph::is_verb_form(&c[2]).then(|| format!("{}‌{}", &c[1], &c[2])),
     )?;
     replace(
         &mut masked,
@@ -372,7 +379,7 @@ pub fn normalize(text: &str, digits: Digits) -> Result<(String, Stats), Error> {
         rx!(r"[ \t]+(\n|$)"),
         "$1",
     )?;
-    Ok((restore(&masked, spans), stats))
+    Ok((restore(&masked, spans)?, stats))
 }
 
 const MI_WORDS: &str = "میز میزان میزبان میان میانه میانگین میانبر میدان میوه میهن میهمان میمون میل میلاد میلادی میلیون میلیارد میله میخ میت میثاق میراث میکروب میکرو مینا مینو میش میگو میکده میکس میثم میرزا میر میگرن میناکاری میخانه میخک میدانی میلی میکروفون میکروسکوپ میکروفر میلیمتر میلی‌متر میانی میدانها میوه‌ها میزها میلها میخها میسر میکائیل میناب میامی میگل میلان میکل میکی میترا میثاق‌نامه";
@@ -527,5 +534,9 @@ pub struct Suggestion {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("Persian mechanics pattern failed: {0}")]
-pub struct Error(#[from] fancy_regex::Error);
+pub enum Error {
+    #[error("Persian mechanics pattern failed: {0}")]
+    Regex(#[from] fancy_regex::Error),
+    #[error("Persian mechanics could not restore every protected span")]
+    LiteralMask,
+}

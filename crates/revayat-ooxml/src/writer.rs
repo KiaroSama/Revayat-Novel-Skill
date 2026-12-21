@@ -1,8 +1,10 @@
 use crate::{
     OoxmlError,
     fonts::{self, FONT_RUN},
+    illustration::{ILLUSTRATION_PROFILE_PART, IllustrationProfile},
     media::image_info,
     opc::{self, A, CT, MAIN_TYPE, MAX_PART, PR, R, W, WP, escape},
+    profile::{FONT_PROFILE_PART, FontProfile, FontRole},
     render::{Relationships, Renderer, paragraph},
 };
 use revayat_core::{Block, BookDocument, TextRun, sha256_bytes};
@@ -36,6 +38,46 @@ impl Default for BuildOptions {
     }
 }
 
+impl BuildOptions {
+    /// Check a destination before writing any output and immediately before publication.
+    pub fn build_checked(
+        &self,
+        book: &BookDocument,
+        out_path: &Path,
+        check_destination: impl Fn(&Path) -> Result<(), OoxmlError>,
+    ) -> Result<BuildReport, OoxmlError> {
+        self.build_with_profile(book, out_path, None, check_destination)
+    }
+
+    pub fn build_with_profile(
+        &self,
+        book: &BookDocument,
+        out_path: &Path,
+        profile: Option<&FontProfile>,
+        check_destination: impl Fn(&Path) -> Result<(), OoxmlError>,
+    ) -> Result<BuildReport, OoxmlError> {
+        self.build_with_profiles(book, out_path, profile, None, check_destination)
+    }
+
+    pub fn build_with_profiles(
+        &self,
+        book: &BookDocument,
+        out_path: &Path,
+        profile: Option<&FontProfile>,
+        illustrations: Option<&IllustrationProfile>,
+        check_destination: impl Fn(&Path) -> Result<(), OoxmlError>,
+    ) -> Result<BuildReport, OoxmlError> {
+        build_docx_checked(
+            book,
+            out_path,
+            self,
+            profile,
+            illustrations,
+            check_destination,
+        )
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct BuildReport {
     pub path: PathBuf,
@@ -53,7 +95,37 @@ pub fn build_docx(
     out_path: &Path,
     options: &BuildOptions,
 ) -> Result<BuildReport, OoxmlError> {
+    build_docx_checked(book, out_path, options, None, None, |_| Ok(()))
+}
+
+fn build_docx_checked(
+    book: &BookDocument,
+    out_path: &Path,
+    options: &BuildOptions,
+    profile: Option<&FontProfile>,
+    illustrations: Option<&IllustrationProfile>,
+    check_destination: impl Fn(&Path) -> Result<(), OoxmlError>,
+) -> Result<BuildReport, OoxmlError> {
     book.validate()?;
+    if let Some(profile) = profile {
+        profile.validate(book)?;
+    }
+    if let Some(illustrations) = illustrations {
+        illustrations.validate_revision(book)?;
+    }
+    check_destination(out_path)?;
+    if let Some(first) = book.sections.first() {
+        for (lane, requested, authored) in [
+            ("header", &options.header, &first.furniture.header),
+            ("footer", &options.footer, &first.furniture.footer),
+        ] {
+            if requested.is_some() && requested != authored {
+                return Err(OoxmlError::Unsupported(format!(
+                    "{lane} option conflicts with the first authored section"
+                )));
+            }
+        }
+    }
     let parent = out_path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -111,25 +183,58 @@ pub fn build_docx(
             .enumerate()
             .map(|(i, n)| (n.id.as_str(), (i + 1, n.placement))),
     );
-    let mut writer = Renderer::new(&targets, &note_ids);
+    let mut writer = Renderer::new(&targets, &note_ids, profile, illustrations);
     for chapter in &book.chapters {
         writer.set_anchors(&chapter.blocks);
     }
     let mut main = Relationships::default();
     main.add("styles", "styles.xml", false);
     main.add("fontTable", "fontTable.xml", false);
+    if let Some(profile) = profile {
+        main.add("customXml", "../customXml/revayat-font-profile.xml", false);
+        opc::write_part(&mut zip, FONT_PROFILE_PART, profile.stamp())?;
+        types.insert(FONT_PROFILE_PART.into(), "application/xml".into());
+        main.add("settings", "settings.xml", false);
+        xml_part(
+            &mut zip,
+            &mut types,
+            "word/settings.xml",
+            "settings",
+            format!(r#"<w:settings xmlns:w="{W}"><w:embedTrueTypeFonts/></w:settings>"#),
+        )?;
+    }
+    if let Some(illustrations) = illustrations {
+        let mut packaged = BTreeSet::new();
+        for image in illustrations.entries.values() {
+            if !packaged.insert(&image.target) {
+                continue;
+            }
+            let part = format!("word/{}", image.target);
+            total += image.bytes.len() as u64;
+            if total > 400 * 1024 * 1024 || !seen.insert(part.to_ascii_lowercase()) {
+                return Err(OoxmlError::Image(
+                    "localized asset exceeds package limits or collides with source media".into(),
+                ));
+            }
+            opc::write_part(&mut zip, &part, &image.bytes)?;
+            types.insert(part, "image/png".into());
+        }
+        main.add(
+            "customXml",
+            "../customXml/revayat-illustration-profile.xml",
+            false,
+        );
+        opc::write_part(&mut zip, ILLUSTRATION_PROFILE_PART, illustrations.stamp())?;
+        types.insert(ILLUSTRATION_PROFILE_PART.into(), "application/xml".into());
+    }
     let mut sections = crate::sections::plan(book);
     let section_count = sections.len();
-    if let Some(first) = sections.first_mut() {
-        if options.header.is_some() {
-            first.furniture.header.clone_from(&options.header);
-        }
-        if options.footer.is_some() {
-            first.furniture.footer.clone_from(&options.footer);
-        }
-        if book.sections.is_empty() {
-            first.furniture.footer_page = options.page_numbers;
-        }
+    if book.sections.is_empty()
+        && let Some(first) = sections.first_mut()
+    {
+        first.furniture.header.clone_from(&options.header);
+        first.furniture.footer.clone_from(&options.footer);
+        first.furniture.footer_page = options.page_numbers;
     }
     let mut body = String::new();
     if !book.title.trim().is_empty() {
@@ -137,9 +242,12 @@ pub fn build_docx(
             text: book.title.clone(),
             ..TextRun::default()
         };
-        body.push_str(&paragraph(
-            &writer.runs(&[run], &mut main)?,
+        let role = profile.map(|_| FontRole::Title);
+        body.push_str(&writer.aligned(
+            &writer.runs_with_role(&[run], &mut main, role)?,
             Some("RevayatBookTitle"),
+            "",
+            role,
         ));
     }
     if options.toc {
@@ -243,9 +351,11 @@ pub fn build_docx(
         "styles",
         styles(&writer.numbering.styles()),
     )?;
-    for (name, bytes) in fonts::font_parts() {
+    for (name, bytes) in fonts::font_parts(profile.is_some()) {
         if name.ends_with(".ttf") {
             types.insert(name.clone(), fonts::TTF_CONTENT_TYPE.to_owned());
+        } else if name.ends_with(".odttf") {
+            types.insert(name.clone(), fonts::ODTTF_CONTENT_TYPE.to_owned());
         }
         if name == "word/fontTable.xml" {
             types.insert(name.clone(), format!("{WORD}.fontTable+xml"));
@@ -286,6 +396,7 @@ pub fn build_docx(
     zip.finish()?;
     tmp.as_file().sync_all()?;
     let sha256 = revayat_core::sha256_file(tmp.path())?;
+    check_destination(out_path)?;
     tmp.persist(out_path)?;
     Ok(BuildReport {
         path: out_path.to_owned(),
@@ -357,46 +468,31 @@ pub(crate) fn furniture(
     ))
 }
 
+pub(crate) mod navigation;
+
 fn toc(
     book: &BookDocument,
     writer: &Renderer<'_>,
     main: &mut Relationships,
 ) -> Result<String, OoxmlError> {
-    let mut content = String::from(
-        r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> TOC \o "1-3" \h \z \u </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#,
-    );
-    fn headings(
-        blocks: &[Block],
-        out: &mut String,
-        writer: &Renderer<'_>,
-        main: &mut Relationships,
-    ) -> Result<(), OoxmlError> {
-        for block in blocks {
-            if let Block::Heading { id, level, runs } = block {
-                let anchor = crate::render::bookmark(id);
-                if *level <= 3 {
-                    let text = runs.iter().map(|r| r.text.as_str()).collect::<String>();
-                    let run = TextRun {
-                        text,
-                        ..TextRun::default()
-                    };
-                    let _ = write!(
-                        out,
-                        r#"<w:hyperlink w:anchor="{anchor}">{}</w:hyperlink><w:r><w:br/></w:r>"#,
-                        writer.runs(&[run], main)?,
-                    );
-                }
-            } else if let Block::Table { rows, .. } = block {
-                for cell in rows.iter().flat_map(|row| &row.cells) {
-                    headings(&cell.blocks, out, writer, main)?;
-                }
-            }
-        }
-        Ok(())
+    let contents = navigation::contents(book)?;
+    let mut content = String::new();
+    if !contents.has_navigation_only_titles {
+        content.push_str(r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> TOC \o "1-3" \h \z \u </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#);
     }
-    for chapter in &book.chapters {
-        headings(&chapter.blocks, &mut content, writer, main)?;
+    for (anchor, text) in contents.entries {
+        let run = TextRun {
+            text,
+            ..TextRun::default()
+        };
+        let _ = write!(
+            content,
+            r#"<w:hyperlink w:anchor="{anchor}">{}</w:hyperlink><w:r><w:br/></w:r>"#,
+            writer.runs(&[run], main)?
+        );
     }
-    content.push_str(r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#);
+    if !contents.has_navigation_only_titles {
+        content.push_str(r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#);
+    }
     Ok(paragraph(&content, Some("RevayatTOC")))
 }

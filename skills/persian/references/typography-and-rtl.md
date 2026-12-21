@@ -8,10 +8,10 @@ you cannot run scripts (no code execution), apply sections 1 to 4 by hand; they 
     revayat-novel persian-lint --fix file.txt > fixed.txt   # fixed copy
     revayat-novel persian-lint --check --style file.txt         # also flag officialese / AI phrases
 
-`${CLAUDE_SKILL_DIR}` is the folder that holds SKILL.md. Write the Persian to a UTF-8 file and pass
-the file: piping Persian through `echo` or a shell redirect can corrupt it on Windows. `--check`
-exits 1 only when there are auto-fixes to apply; items that need judgment are listed but don't
-change the exit code (`--strict` makes them count).
+Write the Persian to a UTF-8 file and pass that path to the command. Exit 0
+means the check found no changes or suggestions. Exit 1 means it reported a
+change or a suggestion, including style suggestions with `--style`. Inspect
+the output before replacing the original.
 
 ## 1. Letters: Persian, not Arabic
 Persian and Arabic share a script but differ in a few letters. Mixed text is the most common
@@ -27,8 +27,9 @@ encoding tell (it comes from Arabic keyboards, copy-paste, and old PDFs).
 
 Persian-only letters پ چ ژ گ (and ک ی) are correct; never "normalize" them to Arabic. Leave
 diacritics and tanwin alone («بعداً», «مثلاً»). The hamza forms ء أ ؤ ئ are all valid Persian.
-Arabic quotations (the Qur'an, a hadith, an Arabic title) keep their Arabic letters: the linter
-skips lines and spans it detects as Arabic, and `--keep-arabic` turns the letter fixes off.
+Keep authored Arabic quotations in their original letterforms. Retain their
+exact text separately and normalize the surrounding Persian in a working
+copy. Restore and verify the quotations before applying that copy.
 
 A kashida with spaces on both sides is a dash, not elongation (some typists use it that way:
 «پر می‌کردند ـ بابا»). The linter turns that into a spaced en dash (–) and deletes the rest. <!-- persian-lint: ignore -->

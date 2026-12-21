@@ -13,6 +13,10 @@ use crate::{
     units::{SourceUnit, safe_id, source_units},
 };
 
+mod binding;
+pub(crate) use binding::lock_work_chunks;
+pub use binding::{build_work_worksheets, resolve_chunk_dir};
+
 pub const MANIFEST_FILENAME: &str = "manifest.json";
 pub const CHUNKS_DIR: &str = "chunks";
 const SOURCE_FILENAME: &str = "source.json";
@@ -115,7 +119,9 @@ impl Worksheet {
             ));
         };
         if !revayat_core::is_safe_filename(id)
-            || !(request.starts_with("sheet1:") || request.starts_with("sheet2:"))
+            || !["sheet1:", "sheet2:", "sheet3:"]
+                .iter()
+                .any(|prefix| request.starts_with(prefix))
         {
             return Err(PipelineError::Worksheet(
                 "invalid worksheet identity".into(),
@@ -125,7 +131,7 @@ impl Worksheet {
             let context = lines.next().ok_or_else(|| {
                 PipelineError::Worksheet("invalid read-only context frame".into())
             })?;
-            if !request.starts_with("sheet2:")
+            if request.starts_with("sheet1:")
                 || !serde_json::from_str::<serde_json::Value>(context)
                     .is_ok_and(|value| value.is_object())
             {
@@ -259,7 +265,17 @@ pub(crate) fn create_sheet(
     units: Vec<WorksheetUnit>,
     context: Option<String>,
 ) -> Result<Worksheet, PipelineError> {
-    let (version, bytes) = if let Some(context) = &context {
+    let (version, bytes) = if units.iter().any(|unit| {
+        unit.text.contains("[[run:")
+            && revayat_core::parse_markup(&unit.text)
+                .iter()
+                .any(|span| span.protected_run.is_some())
+    }) {
+        (
+            "sheet3",
+            serde_json::to_vec(&(&id, binding, &units, &context))?,
+        )
+    } else if let Some(context) = &context {
         (
             "sheet2",
             serde_json::to_vec(&(&id, binding, &units, context))?,
@@ -283,16 +299,36 @@ pub(crate) fn write_sheet(dir: &Path, sheet: &Worksheet) -> Result<(), PipelineE
     storage::write_json(&dir.join(format!("{}.json", sheet.id)), sheet)
 }
 
-pub(crate) fn check_prompt_wire(dir: &Path, sheet: &Worksheet) -> Result<(), PipelineError> {
-    let markdown = dir.join(format!("{}.md", sheet.id));
-    if storage::read(&markdown)? != sheet.to_markdown().as_bytes() {
-        return Err(PipelineError::Stale(markdown));
+pub(crate) fn verify_issued_sheets<'a>(
+    dir: &Path,
+    sheets: impl IntoIterator<Item = &'a Worksheet>,
+    reissue: bool,
+) -> Result<(), PipelineError> {
+    let mut missing = Vec::new();
+    for sheet in sheets {
+        let markdown = dir.join(format!("{}.md", sheet.id));
+        match storage::read(&markdown) {
+            Ok(bytes) if bytes == sheet.to_markdown().as_bytes() => {}
+            Ok(_) => return Err(PipelineError::Stale(markdown)),
+            Err(PipelineError::Missing(_)) if reissue => {
+                missing.push((markdown.clone(), sheet, false));
+            }
+            Err(error) => return Err(error),
+        }
+        let json = markdown.with_extension("json");
+        match storage::read_json::<Worksheet>(&json) {
+            Ok(issued) if &issued == sheet => {}
+            Ok(_) | Err(PipelineError::Json(_)) => return Err(PipelineError::Stale(json)),
+            Err(PipelineError::Missing(_)) if reissue => missing.push((json, sheet, true)),
+            Err(error) => return Err(error),
+        }
     }
-    let json = markdown.with_extension("json");
-    if !serde_json::from_slice::<Worksheet>(&storage::read(&json)?)
-        .is_ok_and(|issued| &issued == sheet)
-    {
-        return Err(PipelineError::Stale(json));
+    for (path, sheet, json) in missing {
+        if json {
+            storage::write_json(&path, sheet)?;
+        } else {
+            storage::write(&path, sheet.to_markdown().as_bytes())?;
+        }
     }
     Ok(())
 }
@@ -546,16 +582,14 @@ pub fn build_worksheets_with_prompt(
     let _guard = revayat_core::BookLock::acquire(&path)?;
     match storage::read_json::<WorksheetManifest>(&path) {
         Ok(old) if old != new => return Err(PipelineError::Stale(path)),
-        Ok(old) if old.prompt.is_some() => {
+        Ok(old) => {
             if load_original_source(book, out_dir)? != *book {
                 return Err(PipelineError::Stale(out_dir.join(SOURCE_FILENAME)));
             }
-            for sheet in &old.sheets {
-                check_prompt_wire(out_dir, sheet)?;
-            }
+            verify_issued_sheets(out_dir, &old.sheets, old.prompt.is_none())?;
             return Ok(old);
         }
-        Ok(_) | Err(PipelineError::Missing(_)) => {}
+        Err(PipelineError::Missing(_)) => {}
         Err(error) => return Err(error),
     }
     for sheet in &new.sheets {
@@ -600,11 +634,7 @@ pub(crate) fn load_current(
     {
         return Err(PipelineError::Stale(path));
     }
-    if manifest.prompt.is_some() {
-        for sheet in &manifest.sheets {
-            check_prompt_wire(dir, sheet)?;
-        }
-    }
+    verify_issued_sheets(dir, &manifest.sheets, false)?;
     Ok(manifest)
 }
 

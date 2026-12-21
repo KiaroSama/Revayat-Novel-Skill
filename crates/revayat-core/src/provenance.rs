@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    Block, BookDocument, CoreError, FootnoteOrigin,
+    Block, BookDocument, CoreError, Footnote, FootnoteOrigin, TextRun,
     bookir::{is_sha256, walk_blocks},
     error::io_error,
 };
@@ -77,6 +77,8 @@ pub struct ChapterProvenance {
     pub source_locator: Option<String>,
     #[serde(default)]
     pub pages: Vec<PageProvenance>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub authored_navigation_title: bool,
 }
 
 impl ChapterProvenance {
@@ -117,29 +119,38 @@ pub struct PublishedUnit {
     pub footnote_origin: Option<FootnoteOrigin>,
 }
 
-pub fn published_units(book: &BookDocument) -> Vec<PublishedUnit> {
-    let mut units = Vec::new();
-    let mut add = |id: &str, kind, text: String, chapter_id: Option<&str>, footnote_origin| {
-        if !text.trim().is_empty() {
-            units.push(PublishedUnit {
-                id: id.into(),
-                kind,
-                text,
-                chapter_id: chapter_id.map(str::to_owned),
-                footnote_origin,
-            });
+pub enum PublishedText<'a> {
+    Plain(&'a str),
+    Runs(&'a [TextRun]),
+}
+
+pub fn visit_published_text(
+    book: &BookDocument,
+    mut visit: impl FnMut(&str, PublishedKind, PublishedText<'_>, Option<&str>, Option<&Footnote>),
+) {
+    let mut add = |id: &str,
+                   kind,
+                   text: PublishedText<'_>,
+                   chapter: Option<&str>,
+                   note: Option<&Footnote>| {
+        let empty = match &text {
+            PublishedText::Plain(text) => text.trim().is_empty(),
+            PublishedText::Runs(runs) => runs.iter().all(|run| run.text.trim().is_empty()),
+        };
+        if !empty {
+            visit(id, kind, text, chapter, note);
         }
     };
     add(
         "title",
         PublishedKind::Title,
-        book.title.clone(),
+        PublishedText::Plain(&book.title),
         None,
         None,
     );
     for section in &book.sections {
         for (id, kind, text) in section.running_text() {
-            add(&id, kind, text.to_owned(), None, None);
+            add(&id, kind, PublishedText::Plain(text), None, None);
         }
     }
     for chapter in &book.chapters {
@@ -147,7 +158,7 @@ pub fn published_units(book: &BookDocument) -> Vec<PublishedUnit> {
         add(
             &chapter.id,
             PublishedKind::ChapterTitle,
-            chapter.title.clone(),
+            PublishedText::Plain(&chapter.title),
             owner,
             None,
         );
@@ -161,7 +172,7 @@ pub fn published_units(book: &BookDocument) -> Vec<PublishedUnit> {
             add(
                 block.id(),
                 kind,
-                block.runs().iter().map(|run| run.text.as_str()).collect(),
+                PublishedText::Runs(block.runs()),
                 owner,
                 None,
             );
@@ -172,12 +183,29 @@ pub fn published_units(book: &BookDocument) -> Vec<PublishedUnit> {
             add(
                 block.id(),
                 PublishedKind::Footnote,
-                block.runs().iter().map(|run| run.text.as_str()).collect(),
+                PublishedText::Runs(block.runs()),
                 note.origin_chapter.as_deref(),
-                Some(note.origin),
+                Some(note),
             );
         });
     }
+}
+
+pub fn published_units(book: &BookDocument) -> Vec<PublishedUnit> {
+    let mut units = Vec::new();
+    visit_published_text(book, |id, kind, text, chapter, note| {
+        let text = match text {
+            PublishedText::Plain(text) => text.to_owned(),
+            PublishedText::Runs(runs) => runs.iter().map(|run| run.text.as_str()).collect(),
+        };
+        units.push(PublishedUnit {
+            id: id.into(),
+            kind,
+            text,
+            chapter_id: chapter.map(str::to_owned),
+            footnote_origin: note.map(|note| note.origin),
+        });
+    });
     units
 }
 

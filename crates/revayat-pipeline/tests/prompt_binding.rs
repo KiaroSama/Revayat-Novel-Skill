@@ -3,16 +3,19 @@ use std::{error::Error, fs, path::Path};
 use revayat_core::{
     Block, BookDocument, Chapter, SourceFormat, TextRun, load_book, save_book, sha256_bytes,
 };
-use revayat_persian::glossary::{Glossary, make_entry};
+use revayat_persian::glossary::{self, Glossary, make_entry};
 use revayat_pipeline::{
     chunk::{self, ChunkBudget, Worksheet, estimate_tokens},
-    editorial::meaning,
+    editorial::{glossary_review, meaning},
     merge, pages,
     prompt::PromptOptions,
     qa,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
+
+#[path = "prompt_binding/page_allocation.rs"]
+mod page_allocation;
 
 fn source() -> BookDocument {
     let mut book = BookDocument::new(
@@ -161,6 +164,288 @@ fn chunk_binds_worksheet_context_and_charges_its_full_envelope() -> TestResult {
     fs::remove_file(glossary_path)?;
     assert!(meaning::sheets(root).is_err());
     assert!(qa::qa_work_dir(root).is_err());
+    Ok(())
+}
+
+#[test]
+fn worksheet_files_case() -> TestResult {
+    for paged in [false, true] {
+        let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+        let work = temp.path();
+        let book = source();
+        save_book(work.join("book.json"), &book)?;
+        let budget = ChunkBudget::default();
+        let (dir, sheet) = if paged {
+            let plan = pages::build(work, budget)?;
+            (work.join("pages"), plan.jobs[0].sheet.clone())
+        } else {
+            let dir = work.join("chunks");
+            let manifest = chunk::build_worksheets(&book, &dir, budget)?;
+            (dir, manifest.sheets[0].clone())
+        };
+        for extension in ["md", "json"] {
+            let path = dir.join(format!("{}.{}", sheet.id, extension));
+            let original = fs::read_to_string(&path)?;
+            let changed = original.replace("Ali carried a letter.", "Ali carried a parcel.");
+            assert_ne!(changed, original);
+            fs::write(&path, changed)?;
+            let result = if paged {
+                pages::status(work).map(|_| ())
+            } else {
+                chunk::chunk_status(&book, &dir).map(|_| ())
+            };
+            assert!(
+                matches!(result, Err(revayat_pipeline::PipelineError::Stale(stale)) if stale == path)
+            );
+            fs::write(path, original)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn worksheet_files_control() -> TestResult {
+    for paged in [false, true] {
+        let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+        let work = temp.path();
+        let book = source();
+        save_book(work.join("book.json"), &book)?;
+        let budget = ChunkBudget::default();
+        let (dir, sheet) = if paged {
+            let plan = pages::build(work, budget)?;
+            (work.join("pages"), plan.jobs[0].sheet.clone())
+        } else {
+            let dir = work.join("chunks");
+            let manifest = chunk::build_worksheets(&book, &dir, budget)?;
+            (dir, manifest.sheets[0].clone())
+        };
+        let path = dir.join(format!("{}.json", sheet.id));
+        let original = fs::read(&path)?;
+        fs::remove_file(&path)?;
+        if paged {
+            assert!(pages::status(work).is_err());
+            assert_eq!(pages::build(work, budget)?.jobs[0].sheet, sheet);
+            pages::status(work)?;
+        } else {
+            assert!(chunk::chunk_status(&book, &dir).is_err());
+            assert_eq!(
+                chunk::build_worksheets(&book, &dir, budget)?.sheets[0],
+                sheet
+            );
+            chunk::chunk_status(&book, &dir)?;
+        }
+        assert_eq!(fs::read(&path)?, original);
+        assert!(sheet.request.starts_with("sheet1:"));
+    }
+    Ok(())
+}
+
+#[test]
+fn glossary_locks_case() -> TestResult {
+    let work = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    let root = work.path();
+    let book = source();
+    save_book(root.join("book.json"), &book)?;
+    let budget = ChunkBudget::default();
+    chunk::build_worksheets(&book, &root.join("chunks"), budget)?;
+    let path = root.join("glossary.json");
+    let prompt = PromptOptions {
+        glossary: Some(path.clone()),
+        ..Default::default()
+    };
+    for (name, id, source, target, later_form) in [
+        ("empty-rendering", "g0001", "Ali", "", ""),
+        ("blank-later-form", "g0001", "Ali", "علی", " \t"),
+        ("blank-source", "g0001", " \t", "علی", ""),
+        ("blank-id", " \t", "Ali", "علی", ""),
+        ("duplicate-id", "g0002", "Ali", "علی", ""),
+    ] {
+        let mut locked = make_entry(1, source, "person", 1, []);
+        locked.locked = true;
+        locked.id = id.into();
+        locked.target = target.into();
+        locked.later_form = later_form.into();
+        let glossary = Glossary {
+            entries: vec![locked, make_entry(2, "Nora", "person", 1, [])],
+            ..Default::default()
+        };
+        fs::write(&path, serde_json::to_vec(&glossary)?)?;
+        let output = root.join(name);
+        assert!(
+            chunk::build_worksheets_with_prompt(&book, &output, budget, &prompt).is_err(),
+            "{name}"
+        );
+        assert!(!output.exists(), "{name}");
+        assert!(glossary::load(&path).is_err(), "{name}");
+        assert!(glossary_review(root, &glossary).is_err(), "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn glossary_locks_control() -> TestResult {
+    let work = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    let root = work.path();
+    let book = source();
+    save_book(root.join("book.json"), &book)?;
+    let budget = ChunkBudget::default();
+    chunk::build_worksheets(&book, &root.join("chunks"), budget)?;
+    let path = root.join("glossary.json");
+    let prompt = PromptOptions {
+        glossary: Some(path.clone()),
+        ..Default::default()
+    };
+    for (name, locked, later_form) in [("candidate", false, ""), ("later-form", true, "علی")] {
+        let mut entry = make_entry(1, "Ali", "person", 1, []);
+        entry.locked = locked;
+        entry.later_form = later_form.into();
+        let glossary = Glossary {
+            entries: vec![entry],
+            ..Default::default()
+        };
+        fs::write(&path, serde_json::to_vec(&glossary)?)?;
+        assert_eq!(glossary::load(&path)?, glossary, "{name}");
+        let manifest =
+            chunk::build_worksheets_with_prompt(&book, &root.join(name), budget, &prompt)?;
+        assert_eq!(
+            manifest
+                .sheets
+                .iter()
+                .any(|sheet| sheet.to_markdown().contains("علی")),
+            locked,
+            "{name}"
+        );
+        let findings = glossary_review(root, &glossary)?;
+        assert_eq!(
+            findings.iter().any(|finding| finding.contains("علی")),
+            locked,
+            "{name}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn glossary_review_reports_a_styled_introduction_without_rewriting_the_book() -> TestResult {
+    let work = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    let root = work.path();
+    let path = root.join("book.json");
+    let mut book = source();
+    save_book(&path, &book)?;
+    chunk::build_worksheets(&book, &root.join("chunks"), ChunkBudget::default())?;
+    let Block::Paragraph { runs, .. } = &mut book.chapters[0].blocks[0] else {
+        return Err("source fixture needs a paragraph".into());
+    };
+    *runs = vec![
+        TextRun {
+            text: "علی".into(),
+            bold: true,
+            ..Default::default()
+        },
+        TextRun {
+            text: " کریمی آمد.".into(),
+            ..Default::default()
+        },
+    ];
+    save_book(&path, &book)?;
+    let before = fs::read(&path)?;
+    let mut entry = make_entry(1, "Ali", "person", 1, []);
+    entry.locked = true;
+    entry.target = "علی کریمی".into();
+    entry.first_form = "علی کریمی (Ali)".into();
+    let glossary = Glossary {
+        entries: vec![entry],
+        ..Default::default()
+    };
+    assert_eq!(
+        glossary_review(root, &glossary)?,
+        ["b1: locked term introduction differs from policy"]
+    );
+    assert_eq!(fs::read(&path)?, before);
+    Ok(())
+}
+
+#[test]
+fn source_language_guides_worksheet_terms_and_review() -> TestResult {
+    for (language, term, content, approved, ambiguous) in [
+        ("ko-KR", "민수", "민수는 책을 읽었다.", true, false),
+        ("zh", "长安", "新长安街", false, true),
+        ("en", "Ali", "Alice went home.", false, false),
+    ] {
+        let work = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+        let root = work.path();
+        let mut book = source();
+        book.language = language.into();
+        let Block::Paragraph { runs, .. } = &mut book.chapters[0].blocks[0] else {
+            return Err("source fixture needs a paragraph".into());
+        };
+        runs[0].text = content.into();
+        if language == "en" {
+            book.chapters.truncate(1);
+        }
+        save_book(root.join("book.json"), &book)?;
+        let mut entry = make_entry(1, term, "person", 1, []);
+        entry.locked = true;
+        entry.target = "نام".into();
+        let glossary = Glossary {
+            entries: vec![entry],
+            voices: vec![glossary::Voice {
+                character: term.into(),
+                entry: "g0001".into(),
+                register: "informal".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let path = root.join("glossary.json");
+        fs::write(&path, serde_json::to_vec(&glossary)?)?;
+        let prompt = PromptOptions {
+            glossary: Some(path),
+            ..Default::default()
+        };
+        let manifest = chunk::build_worksheets_with_prompt(
+            &book,
+            &root.join("chunks"),
+            ChunkBudget::default(),
+            &prompt,
+        )?;
+        let sheet = manifest
+            .sheets
+            .iter()
+            .find(|sheet| sheet.units.iter().any(|unit| unit.id == "b1"))
+            .ok_or("missing first worksheet")?;
+        let context: serde_json::Value =
+            serde_json::from_str(sheet.context.as_deref().ok_or("missing context")?)?;
+        assert_eq!(
+            context["terms"]
+                .as_str()
+                .is_some_and(|terms| terms.contains("نام")),
+            approved,
+            "{language}"
+        );
+        assert_eq!(
+            context["voice_cards"]
+                .as_str()
+                .is_some_and(|cards| cards.contains("informal")),
+            approved,
+            "{language}"
+        );
+        let findings = glossary_review(root, &glossary)?;
+        assert_eq!(
+            findings
+                .iter()
+                .any(|finding| finding.contains("missing locked rendering")),
+            approved,
+            "{language}"
+        );
+        assert_eq!(
+            findings
+                .iter()
+                .any(|finding| finding.contains("ambiguous") && finding.contains(term)),
+            ambiguous,
+            "{language}"
+        );
+    }
     Ok(())
 }
 

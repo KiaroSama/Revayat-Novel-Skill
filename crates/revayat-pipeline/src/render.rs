@@ -16,6 +16,27 @@ pub const DEFAULT_RENDER_TIMEOUT: Duration = Duration::from_secs(180);
 const ASPECT_TOLERANCE: f64 = 0.08;
 const COMPARISON_DIMENSION: u32 = 512;
 
+#[cfg(windows)]
+const LIBREOFFICE_LAUNCHERS: &[&str] = &[
+    r"C:\Program Files\LibreOffice\program\soffice.com",
+    r"C:\Program Files\LibreOffice\program\soffice.exe",
+    r"C:\Program Files (x86)\LibreOffice\program\soffice.com",
+    r"C:\Program Files (x86)\LibreOffice\program\soffice.exe",
+];
+#[cfg(target_os = "linux")]
+const LIBREOFFICE_LAUNCHERS: &[&str] = &[
+    "/usr/bin/soffice",
+    "/usr/bin/libreoffice",
+    "/bin/soffice",
+    "/bin/libreoffice",
+    "/usr/lib/libreoffice/program/soffice",
+    "/usr/lib64/libreoffice/program/soffice",
+];
+#[cfg(target_os = "macos")]
+const LIBREOFFICE_LAUNCHERS: &[&str] = &["/Applications/LibreOffice.app/Contents/MacOS/soffice"];
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+const LIBREOFFICE_LAUNCHERS: &[&str] = &[];
+
 #[derive(Debug, Clone, Serialize)]
 pub struct RenderQaReport {
     pub ok: bool,
@@ -170,46 +191,39 @@ fn executable(path: &Path) -> bool {
     meta.is_file()
 }
 
-pub(crate) fn tesseract() -> Option<PathBuf> {
-    let names: &[&str] = if cfg!(windows) {
-        &["tesseract.exe"]
-    } else {
-        &["tesseract"]
-    };
-    locate(names).or_else(|| {
-        if !cfg!(windows) {
-            return None;
-        }
-        ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"]
-            .into_iter()
-            .filter_map(env::var_os)
-            .map(PathBuf::from)
-            .filter(|base| base.is_absolute())
-            .map(|base| base.join("Tesseract-OCR/tesseract.exe"))
-            .find(|path| executable(path))
+pub(crate) fn libreoffice() -> Option<PathBuf> {
+    select_libreoffice(|launcher| {
+        launcher.canonicalize().is_ok_and(|resolved| {
+            LIBREOFFICE_LAUNCHERS
+                .iter()
+                .any(|allowed| system_path_matches(&resolved, Path::new(allowed)))
+                && executable(&resolved)
+        })
     })
 }
 
-pub(crate) fn libreoffice() -> Option<PathBuf> {
-    let names: &[&str] = if cfg!(windows) {
-        &["soffice.com", "soffice.exe", "libreoffice.exe"]
-    } else {
-        &["soffice", "libreoffice"]
-    };
-    locate(names).or_else(|| {
-        ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"]
-            .into_iter()
-            .filter_map(env::var_os)
-            .map(PathBuf::from)
-            .filter(|base| base.is_absolute())
-            .flat_map(|base| {
-                [
-                    base.join("LibreOffice/program/soffice.com"),
-                    base.join("LibreOffice/program/soffice.exe"),
-                ]
-            })
-            .find(|path| executable(path))
-    })
+fn select_libreoffice(installed: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    LIBREOFFICE_LAUNCHERS
+        .iter()
+        .map(Path::new)
+        .find(|launcher| installed(launcher))
+        .map(Path::to_path_buf)
+}
+
+fn system_path_matches(path: &Path, allowed: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let path = strip_verbatim_prefix(path);
+        path.iter().count() == allowed.iter().count()
+            && path
+                .iter()
+                .zip(allowed)
+                .all(|(left, right)| left.eq_ignore_ascii_case(right))
+    }
+    #[cfg(not(windows))]
+    {
+        path == allowed
+    }
 }
 
 pub(crate) fn word() -> Option<PathBuf> {
@@ -364,77 +378,105 @@ pub struct WordRenderReport {
     pub pdf: PathBuf,
 }
 
+pub fn wordrender_pdf_name(docx: &Path) -> Result<PathBuf, PipelineError> {
+    let name = docx
+        .file_name()
+        .ok_or_else(|| PipelineError::Renderer("DOCX filename has no stem".into()))?;
+    Ok(Path::new(name).with_extension("pdf"))
+}
+
 pub fn wordrender(
     docx: &Path,
     out_dir: &Path,
     timeout: Duration,
 ) -> Result<WordRenderReport, PipelineError> {
+    wordrender_with_reference(docx, out_dir, timeout, None)
+}
+
+pub fn wordrender_with_reference(
+    docx: &Path,
+    out_dir: &Path,
+    timeout: Duration,
+    reference: Option<&Path>,
+) -> Result<WordRenderReport, PipelineError> {
     if timeout.is_zero() {
         return Err(PipelineError::Renderer("timeout must be positive".into()));
     }
-    let backend = word_backend().ok_or(PipelineError::RendererUnavailable)?;
     let original = docx
         .canonicalize()
         .map_err(|error| io_error("resolve DOCX", docx, error))?;
     if !original.is_file() {
         return Err(PipelineError::Renderer("input is not a DOCX file".into()));
     }
-    let stem = original
-        .file_stem()
-        .ok_or_else(|| PipelineError::Renderer("DOCX filename has no stem".into()))?;
+    let pdf_name = wordrender_pdf_name(&original)?;
+    if let Some(reference) = reference {
+        check_reference_pdf_destination(&out_dir.join(&pdf_name), reference)?;
+    }
+    let libreoffice_program = libreoffice();
+    let word_program = if libreoffice_program.is_none() {
+        Some(word().ok_or(PipelineError::RendererUnavailable)?)
+    } else {
+        None
+    };
     storage::create_dir(out_dir)?;
     let output_dir = out_dir
         .canonicalize()
         .map_err(|error| io_error("resolve output", out_dir, error))?;
     let temp = tempfile::tempdir_in(&output_dir)
         .map_err(|error| io_error("create renderer scratch", &output_dir, error))?;
-    let mut rendered = temp.path().join(stem);
-    rendered.set_extension("pdf");
-    match &backend {
-        WordBackend::LibreOffice(program) => {
-            let profile = temp.path().join("profile");
-            let mut command = Command::new(program);
-            command
-                .arg(format!("-env:UserInstallation={}", profile_uri(&profile)?))
-                .args([
-                    "--headless",
-                    "--nologo",
-                    "--nodefault",
-                    "--norestore",
-                    "--convert-to",
-                    "pdf",
-                    "--outdir",
-                ])
-                .arg(temp.path())
-                .arg(&original);
-            run_bounded(command, program, timeout)?;
-        }
-        WordBackend::Word(_) => {
-            // A document directory on PATH must never supply the command interpreter.
-            let shell = [
-                r"C:\Program Files\PowerShell\7\pwsh.exe",
-                r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
-            ]
-            .into_iter()
-            .map(PathBuf::from)
-            .find(|p| executable(p))
-            .ok_or(PipelineError::RendererUnavailable)?;
-            let word_input = strip_verbatim_prefix(&original);
-            let word_output = strip_verbatim_prefix(&rendered);
-            let mut command = Command::new(&shell);
-            command
-                .args([
-                    "-NoLogo",
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-Command",
-                    WORD_EXPORT,
-                ])
-                .env("REVAYAT_RENDER_INPUT", word_input)
-                .env("REVAYAT_RENDER_OUTPUT", word_output);
-            run_bounded(command, &shell, timeout)?;
-        }
-    }
+    let rendered = temp.path().join(&pdf_name);
+    let backend = if let Some(program) = libreoffice_program {
+        let profile = temp.path().join("profile");
+        let mut command = Command::new(&program);
+        let system_path = if cfg!(windows) {
+            r"C:\Windows\System32;C:\Windows"
+        } else {
+            "/usr/bin:/bin"
+        };
+        command
+            .env("PATH", system_path)
+            .current_dir(temp.path())
+            .arg(format!("-env:UserInstallation={}", profile_uri(&profile)?))
+            .args([
+                "--headless",
+                "--nologo",
+                "--nodefault",
+                "--norestore",
+                "--convert-to",
+                "pdf",
+                "--outdir",
+            ])
+            .arg(temp.path())
+            .arg(&original);
+        run_bounded(command, &program, timeout)?;
+        WordBackend::LibreOffice(program)
+    } else {
+        let word_program = word_program.ok_or(PipelineError::RendererUnavailable)?;
+        // A document directory on PATH must never supply the command interpreter.
+        let shell = [
+            r"C:\Program Files\PowerShell\7\pwsh.exe",
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        ]
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|p| executable(p))
+        .ok_or(PipelineError::RendererUnavailable)?;
+        let word_input = strip_verbatim_prefix(&original);
+        let word_output = strip_verbatim_prefix(&rendered);
+        let mut command = Command::new(&shell);
+        command
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                WORD_EXPORT,
+            ])
+            .env("REVAYAT_RENDER_INPUT", word_input)
+            .env("REVAYAT_RENDER_OUTPUT", word_output);
+        run_bounded(command, &shell, timeout)?;
+        WordBackend::Word(word_program)
+    };
     let mut pdf = fs::File::open(&rendered)
         .map_err(|error| io_error("read renderer output", &rendered, error))?;
     let mut header = [0; 5];
@@ -446,17 +488,80 @@ pub fn wordrender(
         ));
     }
     drop(pdf);
-    let filename = rendered
-        .file_name()
-        .ok_or_else(|| PipelineError::Renderer("PDF filename is missing".into()))?;
-    let pdf = output_dir.join(filename);
+    let pdf = output_dir.join(pdf_name);
+    if let Some(reference) = reference {
+        check_reference_pdf_destination(&pdf, reference)?;
+    }
     fs::rename(&rendered, &pdf).map_err(|error| io_error("publish PDF", &pdf, error))?;
     Ok(WordRenderReport { backend, pdf })
+}
+
+pub fn check_reference_pdf_destination(
+    destination: &Path,
+    reference: &Path,
+) -> Result<(), PipelineError> {
+    let reference = reference
+        .canonicalize()
+        .map_err(|error| io_error("resolve reference PDF", reference, error))?;
+    let existing = match destination.canonicalize() {
+        Ok(path) => path,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(io_error("resolve output PDF", destination, error)),
+    };
+    if existing == reference
+        || same_file::is_same_file(&existing, &reference).map_err(|error| {
+            io_error(
+                "compare output and reference PDF identities",
+                &existing,
+                error,
+            )
+        })?
+    {
+        return Err(PipelineError::Renderer(format!(
+            "render output would overwrite the reference PDF at {}",
+            reference.display()
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn libreoffice_search_ignores_untrusted_and_relative_paths()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let allowed = Path::new(LIBREOFFICE_LAUNCHERS[0]);
+        let file_name = allowed.file_name().ok_or("launcher has no filename")?;
+        let user_bin = PathBuf::from(if cfg!(windows) {
+            r"C:\Users\test\bin"
+        } else {
+            "/home/test/bin"
+        });
+        let relative_bin = PathBuf::from("bin");
+        let installed = [user_bin.join(file_name), relative_bin.join(file_name)];
+        assert_eq!(
+            select_libreoffice(|path| installed.iter().any(|file| file == path)),
+            None
+        );
+        assert!(!system_path_matches(&installed[0], allowed));
+        Ok(())
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn libreoffice_search_uses_fixed_installation_priority() {
+        let default = Path::new(LIBREOFFICE_LAUNCHERS[0]);
+        let alternate = Path::new(LIBREOFFICE_LAUNCHERS[LIBREOFFICE_LAUNCHERS.len() - 1]);
+        let installed = |path: &Path| path == default || path == alternate;
+        assert_eq!(select_libreoffice(installed).as_deref(), Some(default));
+        assert_eq!(
+            select_libreoffice(|path| path == alternate).as_deref(),
+            Some(alternate)
+        );
+    }
 
     #[test]
     fn compare_refuses_to_overwrite_input_and_reports_corrupt_raster()

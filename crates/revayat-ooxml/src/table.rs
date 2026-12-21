@@ -14,7 +14,9 @@ impl Intake<'_> {
     ) -> Result<Block, OoxmlError> {
         let mut rows: Vec<TableRow> = Vec::new();
         let mut active: BTreeMap<u32, (usize, usize, u32)> = BTreeMap::new();
+        validate_children(n, &["tblPr", "tblGrid", "tr"])?;
         for row in n.children().filter(|c| c.has_tag_name((W, "tr"))) {
+            validate_children(row, &["trPr", "tblPrEx", "tc"])?;
             let (grid_before, grid_after) = row_offsets(row)?;
             let mut output = TableRow {
                 header: child(row, W, "trPr")
@@ -82,6 +84,21 @@ impl Intake<'_> {
             rows,
         })
     }
+}
+
+fn validate_children(node: Node<'_, '_>, allowed: &[&str]) -> Result<(), OoxmlError> {
+    if let Some(child) = node.children().filter(Node::is_element).find(|child| {
+        let name = child.tag_name().name();
+        child.tag_name().namespace() != Some(W)
+            || !(allowed.contains(&name)
+                || matches!(name, "bookmarkStart" | "bookmarkEnd" | "proofErr"))
+    }) {
+        return Err(OoxmlError::Unsupported(format!(
+            "table container element {}",
+            child.tag_name().name()
+        )));
+    }
+    Ok(())
 }
 
 pub(crate) fn row_offsets(row: Node<'_, '_>) -> Result<(u32, u32), OoxmlError> {

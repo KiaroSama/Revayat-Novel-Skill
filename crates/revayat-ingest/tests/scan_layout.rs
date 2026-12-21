@@ -11,18 +11,66 @@ use serde_json::json;
 
 const FIGURE: [u32; 4] = [32, 35, 108, 31];
 
+#[test]
+fn ocr_size_case() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    for text in ["white", "café"] {
+        let payload = json!({"text": text});
+        let length = serde_json::to_vec_pretty(&payload)?.len() as u64;
+        let path = tmp.path().join(format!("{text}.json"));
+        let err = revayat_ingest::publish_ocr_sidecar(&path, &payload, length - 1);
+        assert!(matches!(err, Err(revayat_ingest::IngestError::Limit(_))));
+        assert!(!path.exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn ocr_size_control() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    let path = tmp.path().join("ocr_sidecar.json");
+    let payload = json!({"text": "café"});
+    let bytes = serde_json::to_vec_pretty(&payload)?;
+    revayat_ingest::publish_ocr_sidecar(&path, &payload, bytes.len() as u64)?;
+    let longer = json!({"text": "café!"});
+    assert!(revayat_ingest::publish_ocr_sidecar(&path, &longer, bytes.len() as u64).is_err());
+    assert_eq!(fs::read(&path)?, bytes);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&bytes)?,
+        payload
+    );
+    Ok(())
+}
+
 fn scan_fixture(path: &Path, image: &RgbImage, rotation: i32) -> Result<(), Box<dyn Error>> {
-    let mut document = Document::with_version("1.5");
-    let pages = document.new_object_id();
-    let raster = document.add_object(Stream::new(dictionary! {
-        "Type" => "XObject", "Subtype" => "Image", "Width" => image.width(), "Height" => image.height(),
-        "ColorSpace" => "DeviceRGB", "BitsPerComponent" => 8,
-    }, image.as_raw().clone()));
     let contents = format!(
         "q\n{} 0 0 {} 0 0 cm\n/Scan Do\nQ\n",
         image.width(),
         image.height()
     );
+    picture_fixture(path, image, rotation, contents, None)
+}
+
+fn picture_fixture(
+    path: &Path,
+    image: &RgbImage,
+    rotation: i32,
+    contents: String,
+    jpeg: Option<&[u8]>,
+) -> Result<(), Box<dyn Error>> {
+    let mut document = Document::with_version("1.5");
+    let pages = document.new_object_id();
+    let mut raster_dict = dictionary! {
+        "Type" => "XObject", "Subtype" => "Image", "Width" => image.width(), "Height" => image.height(),
+        "ColorSpace" => "DeviceRGB", "BitsPerComponent" => 8,
+    };
+    if jpeg.is_some() {
+        raster_dict.set("Filter", "DCTDecode");
+    }
+    let raster = document.add_object(Stream::new(
+        raster_dict,
+        jpeg.unwrap_or(image.as_raw()).to_vec(),
+    ));
     let contents = document.add_object(Stream::new(dictionary! {}, contents.into_bytes()));
     let page = document.add_object(dictionary! {
         "Type" => "Page", "Parent" => pages, "Contents" => contents, "Rotate" => rotation,
@@ -37,6 +85,91 @@ fn scan_fixture(path: &Path, image: &RgbImage, rotation: i32) -> Result<(), Box<
     let root = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
     document.trailer.set("Root", root);
     document.save(path)?;
+    Ok(())
+}
+
+fn corner_picture() -> RgbImage {
+    let colours = [
+        Rgb([255, 0, 0]),
+        Rgb([0, 255, 0]),
+        Rgb([0, 0, 255]),
+        Rgb([255, 255, 0]),
+        Rgb([255, 0, 255]),
+        Rgb([0, 255, 255]),
+    ];
+    RgbImage::from_fn(3, 2, |x, y| colours[(y * 3 + x) as usize])
+}
+
+#[test]
+fn pdf_transform_case() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    let picture = corner_picture();
+    let rotated = tmp.path().join("rotated.pdf");
+    scan_fixture(&rotated, &picture, 90)?;
+    let expected = render_pdf_pages(&rotated, &tmp.path().join("reference"), 72.0)?;
+    let rendered = image::open(&expected[0])?.to_rgb8();
+    let assets = tmp.path().join("rotated-assets");
+    let book = read_pdf(&rotated, &assets)?;
+    assert_eq!(book.assets.len(), 1);
+    assert!(!book.assets[0].original_bytes_preserved);
+    assert_eq!(
+        image::open(assets.join(&book.assets[0].rel_path))?.to_rgb8(),
+        rendered
+    );
+    assert!(matches!(
+        &book.chapters[0].blocks[0],
+        Block::Image {
+            width_emu: 25_400,
+            height_emu: 38_100,
+            ..
+        }
+    ));
+
+    for (x, reject) in [(-1, true), (4, false)] {
+        let source = tmp.path().join(format!("offset-{x}.pdf"));
+        picture_fixture(
+            &source,
+            &picture,
+            0,
+            format!("q 3 0 0 2 {x} 0 cm /Scan Do Q"),
+            None,
+        )?;
+        let result = read_pdf(&source, &tmp.path().join(format!("offset-{x}")));
+        if reject {
+            assert!(result.is_err_and(|error| error.to_string().contains("clipped PDF image")));
+        } else {
+            let book = result?;
+            assert!(book.assets.is_empty());
+            assert!(book.chapters.iter().all(|chapter| {
+                chapter
+                    .blocks
+                    .iter()
+                    .all(|block| !matches!(block, Block::Image { .. }))
+            }));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn pdf_transform_control() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    let source = tmp.path().join("original.pdf");
+    let assets = tmp.path().join("assets");
+    let picture = corner_picture();
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new(&mut jpeg).encode_image(&picture)?;
+    picture_fixture(
+        &source,
+        &picture,
+        0,
+        "q 3 0 0 2 0 0 cm /Scan Do Q".into(),
+        Some(&jpeg),
+    )?;
+    let book = read_pdf(&source, &assets)?;
+    let asset = &book.assets[0];
+    assert!(asset.original_bytes_preserved);
+    assert_eq!(fs::read(assets.join(&asset.rel_path))?, jpeg);
     Ok(())
 }
 

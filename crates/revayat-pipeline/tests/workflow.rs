@@ -10,6 +10,16 @@ use revayat_pipeline::{
     stages::{EvidenceFile, StageEvidence},
 };
 
+#[path = "workflow/qa_index.rs"]
+mod qa_index;
+
+#[path = "workflow/page_journal.rs"]
+mod page_journal;
+#[path = "workflow/qa_text.rs"]
+mod qa_text;
+#[path = "workflow/shard_inventory.rs"]
+mod shard_inventory;
+
 fn claims(manifest: &EditorialManifest) -> ReviewClaims {
     ReviewClaims {
         request: manifest.request.clone(),
@@ -33,6 +43,7 @@ fn source() -> BookDocument {
             provenance: Some(ChapterProvenance {
                 source_sha256: hash.clone(),
                 source_locator: None,
+                authored_navigation_title: false,
                 pages: vec![PageProvenance {
                     geometry: None,
                     page_number: index,
@@ -372,6 +383,74 @@ fn pages_require_current_evidence_and_all_six_stages() -> Result<(), Box<dyn Err
 }
 
 #[test]
+fn negative_review_case() -> Result<(), Box<dyn Error>> {
+    let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    let work = temp.path();
+    let mut review = preview_for_visual_review(work)?;
+    review.direction_correct = false;
+    assert_eq!(
+        pages::review(work, 1, &review)?,
+        revayat_core::PageState::Failed
+    );
+    assert_eq!(
+        pages::status(work)?.pages[&1],
+        revayat_core::PageState::Failed
+    );
+    assert_eq!(pages::next(work)?.map(|job| job.page), Some(1));
+    assert!(pages::accept(work, 1).is_err());
+    fs::write(work.join("pages/review-0001.json"), b"replaced")?;
+    assert_eq!(
+        pages::status(work)?.pages[&1],
+        revayat_core::PageState::Merged
+    );
+    assert!(pages::accept(work, 1).is_err());
+    review.direction_correct = true;
+    assert_eq!(
+        pages::review(work, 1, &review)?,
+        revayat_core::PageState::QaPassed
+    );
+    assert_eq!(pages::accept(work, 1)?, revayat_core::PageState::Accepted);
+    Ok(())
+}
+
+#[test]
+fn negative_review_control() -> Result<(), Box<dyn Error>> {
+    let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    let work = temp.path();
+    let review = preview_for_visual_review(work)?;
+    pages::review(work, 1, &review)?;
+    pages::accept(work, 1)?;
+    assert_eq!(
+        pages::status(work)?.pages[&1],
+        revayat_core::PageState::Accepted
+    );
+    fs::write(work.join("previews/page-0001.docx"), b"replaced preview")?;
+    assert_eq!(
+        pages::status(work)?.pages[&1],
+        revayat_core::PageState::Merged
+    );
+    assert!(pages::accept(work, 1).is_err());
+    Ok(())
+}
+
+fn preview_for_visual_review(work: &Path) -> Result<pages::VisualReview, Box<dyn Error>> {
+    save_book(work.join("book.json"), &source())?;
+    let plan = pages::build(work, chunk::ChunkBudget::default())?;
+    answer(&work.join("pages"), &plan.jobs[0].sheet)?;
+    pages::merge(work, 1)?;
+    let preview = pages::preview(work, 1)?;
+    Ok(pages::VisualReview {
+        preview_sha256: preview.sha256,
+        visual_sha256: None,
+        layout_matches: true,
+        text_readable: true,
+        direction_correct: true,
+        images_preserved: true,
+        notes_preserved: true,
+    })
+}
+
+#[test]
 fn pdf_page_plan_refuses_missing_source_before_creating_manifest() -> Result<(), Box<dyn Error>> {
     let work = tempfile::tempdir()?;
     let mut book = source();
@@ -575,7 +654,7 @@ fn compares_png_pixels_and_rejects_blank_or_wrong_aspect_pages() -> Result<(), B
 fn doctor_json_reports_binary_target_and_available_host_packages() -> Result<(), Box<dyn Error>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let report = serde_json::to_value(doctor::run_doctor(Some(&root)))?;
-    assert_eq!(report["version"], "3.5.2");
+    assert_eq!(report["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(report["requires_python"], false);
     assert_eq!(
         report["manifests"].as_object().map(|value| value.len()),
@@ -591,5 +670,82 @@ fn doctor_json_reports_binary_target_and_available_host_packages() -> Result<(),
             .as_str()
             .is_some_and(|value| value.contains(std::env::consts::ARCH))
     );
+    Ok(())
+}
+
+#[test]
+fn doctor_assets_case() -> Result<(), Box<dyn Error>> {
+    let repo = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    let skill = repo.path().join("skills/revayat-novel");
+    let font = skill.join("assets/fonts/vazirmatn");
+    fs::create_dir_all(&font)?;
+    fs::create_dir_all(skill.join("references"))?;
+    fs::write(font.join("Vazirmatn-Regular.ttf"), [])?;
+    fs::write(skill.join("references/review-contracts.md"), [])?;
+    fs::write(repo.path().join("plugin.json"), r#"{"version":"0.0.0"}"#)?;
+    let report = serde_json::to_value(doctor::run_doctor(Some(repo.path())))?;
+    assert_eq!(report["fonts"]["Vazirmatn-Regular.ttf"], true);
+    assert_eq!(report["manifests"]["universal"], true);
+    assert_eq!(report["integrity"]["fonts"]["Vazirmatn-Regular.ttf"], false);
+    assert_eq!(report["integrity"]["manifests"]["universal"], false);
+    assert_eq!(
+        report["integrity"]["guides"]["references/review-contracts.md"],
+        false
+    );
+    assert_eq!(report["integrity"]["valid"], false);
+    Ok(())
+}
+
+#[test]
+fn doctor_assets_control() -> Result<(), Box<dyn Error>> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let repo = serde_json::to_value(doctor::run_doctor(Some(&root)))?;
+    assert_eq!(repo["integrity"]["valid"], true);
+
+    let standalone = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    let source = root.join("skills/revayat-novel");
+    let subset = standalone.path();
+    fs::create_dir_all(subset.join("assets/fonts/vazirmatn"))?;
+    fs::copy(source.join("SKILL.md"), subset.join("SKILL.md"))?;
+    let regular = "assets/fonts/vazirmatn/Vazirmatn-Regular.ttf";
+    fs::copy(source.join(regular), subset.join(regular))?;
+    let report = serde_json::to_value(doctor::run_doctor(Some(subset)))?;
+    assert_eq!(report["fonts"]["Vazirmatn-Regular.ttf"], true);
+    assert_eq!(report["integrity"]["fonts"]["Vazirmatn-Regular.ttf"], true);
+    assert_eq!(
+        report["integrity"]["manifests"]
+            .as_object()
+            .map(|map| map.len()),
+        Some(0)
+    );
+    assert_eq!(report["integrity"]["valid"], false);
+    Ok(())
+}
+
+#[test]
+fn diagnostic_tools_case() -> Result<(), Box<dyn Error>> {
+    let expected = revayat_ingest::locate_tesseract();
+    for root in [
+        None,
+        Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")),
+    ] {
+        let report = doctor::run_doctor(root.as_deref());
+        assert_eq!(report.optional_tools.get("tesseract"), Some(&expected));
+    }
+    Ok(())
+}
+
+#[test]
+fn diagnostic_tools_control() -> Result<(), Box<dyn Error>> {
+    let standalone = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    let root = standalone.path();
+    fs::write(root.join("SKILL.md"), "Synthetic standalone skill.")?;
+    let report = doctor::run_doctor(Some(root));
+    assert_eq!(report.skill_root.as_deref(), Some(root));
+    assert_eq!(
+        report.optional_tools.get("tesseract"),
+        Some(&revayat_ingest::locate_tesseract())
+    );
+    assert!(report.fonts.values().all(|present| !present));
     Ok(())
 }
