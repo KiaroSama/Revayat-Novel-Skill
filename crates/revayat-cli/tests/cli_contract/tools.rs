@@ -57,8 +57,27 @@ fn cli_tools_output_control() -> Result<(), Box<dyn Error>> {
     let text = isolated_doctor(temp.path(), &[])?;
     assert!(machine.status.success() && text.status.success());
     let report: Value = serde_json::from_slice(&machine.stdout)?;
-    for tool in ["tesseract", "libreoffice", "word"] {
-        assert_eq!(report["optional_tools"][tool], Value::Null);
+    // Clearing PATH hides Word and Tesseract but leaves system LibreOffice visible.
+    let office = match revayat_pipeline::render::word_backend() {
+        Some(revayat_pipeline::render::WordBackend::LibreOffice(path)) => {
+            assert!(path.is_absolute() && path.is_file());
+            Some(path)
+        }
+        _ => None,
+    };
+    assert_eq!(
+        report["optional_tools"],
+        serde_json::json!({"tesseract": null, "libreoffice": office, "word": null})
+    );
+    let text = String::from_utf8(text.stdout)?;
+    let office_status = if let Some(path) = office {
+        assert!(!text.contains(&path.display().to_string()));
+        "libreoffice: present"
+    } else {
+        "libreoffice: absent"
+    };
+    for expected in ["tesseract: absent", office_status, "word: absent"] {
+        assert_eq!(text.lines().filter(|line| *line == expected).count(), 1);
     }
     Ok(())
 }
