@@ -8,8 +8,15 @@ use crate::{BookDocument, CoreError, error::io_error, lock_path, sha256_bytes};
 
 #[derive(Debug)]
 pub struct BookLock {
-    _file: File,
+    file: File,
     path: PathBuf,
+}
+
+impl Drop for BookLock {
+    fn drop(&mut self) {
+        // A duplicate handle can outlive the guard and delay a close-only unlock.
+        let _ = fs2::FileExt::unlock(&self.file);
+    }
 }
 
 impl BookLock {
@@ -30,7 +37,7 @@ impl BookLock {
             }
         })?;
         // Leave the lock file in place so all handles lock the same inode.
-        Ok(Self { _file: file, path })
+        Ok(Self { file, path })
     }
 
     pub fn path(&self) -> &Path {
@@ -137,6 +144,29 @@ pub fn update_book<T>(
         atomic_write(path, updated.as_bytes())?;
     }
     Ok(output)
+}
+
+#[cfg(test)]
+#[test]
+fn lock_guard_releases_even_with_a_duplicate_handle() -> Result<(), Box<dyn std::error::Error>> {
+    let work = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    let path = work.path().join("manifest.json");
+    let guard = BookLock::acquire(&path)?;
+    let inherited = guard.file.try_clone()?;
+    assert!(matches!(
+        BookLock::acquire(&path),
+        Err(CoreError::LockBusy(_))
+    ));
+    drop(guard);
+    let next = BookLock::acquire(&path)?;
+    drop(inherited);
+    assert!(matches!(
+        BookLock::acquire(&path),
+        Err(CoreError::LockBusy(_))
+    ));
+    drop(next);
+    BookLock::acquire(&path)?;
+    Ok(())
 }
 
 #[cfg(test)]
