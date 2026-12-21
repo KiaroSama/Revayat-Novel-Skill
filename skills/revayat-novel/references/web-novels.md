@@ -58,8 +58,9 @@ emitted once. Real duplicate IDs on different source nodes remain invalid.
 Empty link destinations are attached to the next real Book IR block; a trailing
 destination uses the final block because Book IR bookmarks are block-level.
 Check retained chapter content and referenced destinations before dispatch.
-Selected content inside hidden/navigation/form/template ancestors is refused;
-a visible sibling remains usable. MathML, including namespace-prefixed elements,
+Choose a visible chapter even if a hidden article is longer. Skip hidden table
+captions, row groups, rows and cells. Content inside hidden, navigation, form or
+template ancestors is excluded. A visible sibling remains usable. MathML, including namespace-prefixed elements,
 is refused in native EPUB and web intake: the current IR cannot faithfully
 represent its expression structure. Retain the source and prepare a verified
 supported representation rather than concatenating mathematical leaves.

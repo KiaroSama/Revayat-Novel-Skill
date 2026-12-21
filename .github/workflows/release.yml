@@ -6,7 +6,7 @@ name: Release & Sign
       tag:
         description: 'Workspace version tag to build, sign, and publish'
         type: string
-        default: '3.6.0'
+        default: '3.6.1'
         required: true
 
 permissions: {}
@@ -200,7 +200,6 @@ jobs:
           $view = Invoke-WebRequest -Uri "$env:GITHUB_API_URL/$repo/releases/tags/$tagArgument" `
             -Headers $headers -SkipHttpErrorCheck -MaximumRedirection 0 -TimeoutSec 15
           $published = if ($view.StatusCode -eq 200) { $view.Content | ConvertFrom-Json }
-          $returnedTag = $published.tag_name
           $absent = $false
           if ($view.StatusCode -eq 404) {
             # The published-release endpoint can omit drafts.
@@ -209,7 +208,7 @@ jobs:
             $absent = $LASTEXITCODE -eq 0 -and $env:RELEASE_TAG -cnotin $tags
           }
           $decision = & .github/scripts/release-lookup.ps1 -RepositoryVisible -VerifiedAbsent:$absent `
-            -HttpStatus $view.StatusCode -ExpectedTag $env:RELEASE_TAG -ReturnedTag $returnedTag
+            -HttpStatus $view.StatusCode -ExpectedTag $env:RELEASE_TAG -Release $published
           if ($decision -cnotin @('present', 'absent')) { throw "Release lookup refused: $decision." }
           $exists = $decision -ceq 'present'
 
@@ -234,9 +233,6 @@ jobs:
             exit 0
           }
 
-          if ($published.draft -ne $false -or $published.id -lt 1) {
-            throw 'The response did not identify a published release.'
-          }
           $prefix = "revayat-novel-$env:RELEASE_TAG"
           $linux = @("$prefix-linux-x64", "$prefix-linux-arm64")
           $binaries = @("$prefix-windows-x64.exe", "$prefix-windows-arm64.exe") + $linux
@@ -503,8 +499,8 @@ jobs:
           $assets = @(Get-ChildItem -LiteralPath 'release-assets' -File | ForEach-Object FullName)
           $notes = @(
             'Signed Windows and Linux binaries for x64 and arm64. See docs/signing/README.md for verification commands.'
-            'This release adds dialogue review, font profiles, illustration lettering and reading PDF review.'
-            'Known issue: [Snyk advisory for naga](https://security.snyk.io/vuln/SNYK-RUST-NAGA-7251687). Snyk lists no fixed version. Optional GPU processing uses only the embedded scan.wgsl shader. A test checks the shader bytes and call site. CPU mode skips this path by default.'
+            "For the changes in this version, read the [release notes](https://github.com/$env:GITHUB_REPOSITORY/blob/$env:GITHUB_SHA/CHANGELOG.md)."
+            'Known issue: [Snyk advisory for naga](https://security.snyk.io/vuln/SNYK-RUST-NAGA-7251687). Snyk lists no fixed version. [NIST](https://nvd.nist.gov/vuln/detail/CVE-2024-36761) lists versions before 25.0.0. Revayat uses naga and wgpu 31.0.1. Optional GPU processing uses only the embedded scan.wgsl shader. A test checks the shader bytes and call site. CPU mode skips this path by default.'
           ) -join "`n`n"
           $createArgs = @(
             'release', 'create', "$env:RELEASE_TAG", '--repo', "$env:GITHUB_REPOSITORY"
@@ -514,6 +510,5 @@ jobs:
             '--notes', $notes
           )
           if ($tag) { $createArgs += '--verify-tag' }
-          if ($env:RELEASE_TAG -match '-') { $createArgs += '--prerelease' }
           & gh @createArgs
           if ($LASTEXITCODE -ne 0) { throw 'GitHub CLI failed to publish the release assets.' }

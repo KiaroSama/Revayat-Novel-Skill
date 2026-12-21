@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.6.1
+
+- Reject a worksheet that drops bold or italic styling from literal text or moves the styling to another word.
+- Restore trimmed spacing between worksheet segments without adding spaces inside a literal or a footnote marker.
+- Detect duplicate static tables of contents and misplaced title or contents paragraphs during Word review.
+- Keep technical literals such as plain URLs out of Persian spelling checks while still flagging the surrounding prose.
+- Prefer visible chapters when a page also contains a hidden article. Skip hidden table captions, rows and cells during import.
+- Report the state of the requested installation after a rollback, even when a different agent was installed later.
+- Verify the offline sandbox with all 13 host manifest groups. Require a stable published release with explicit publication flags before reusing signed files.
+- Update the locked versions of cipher and windows-sys for compatible consumers. Keep the [naga advisory](https://security.snyk.io/vuln/SNYK-RUST-NAGA-7251687) visible. The locked versions of naga and wgpu are outside the [affected range listed by NIST](https://nvd.nist.gov/vuln/detail/CVE-2024-36761).
+
 ## 3.6.0
 
 - Review speech and inner thoughts with `speech-review view`, `record` and `status`. A changed manuscript invalidates the earlier classifications.

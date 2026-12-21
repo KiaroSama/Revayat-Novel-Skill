@@ -3,7 +3,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use revayat_core::{
     Block, BookDocument, InlineSpan, PublishedKind, TextRun, TranslationEligibility,
     emphasis_signature, footnote_refs, parse_markup, render_spans, translation_eligibility,
-    verbatim_spans,
 };
 use serde::{Deserialize, Serialize};
 
@@ -189,9 +188,13 @@ pub(crate) fn check_preservation(id: &str, before: &str, after: &str) -> Result<
             "bold or italic markup changed for {id}"
         )));
     }
-    if verbatim_spans(before) != verbatim_spans(after) {
+    if source_spans
+        .iter()
+        .filter(|span| span.verbatim)
+        .ne(target_spans.iter().filter(|span| span.verbatim))
+    {
         return Err(PipelineError::Worksheet(format!(
-            "verbatim text changed for {id}"
+            "verbatim text or formatting changed for {id}"
         )));
     }
     let original = footnote_refs(before);

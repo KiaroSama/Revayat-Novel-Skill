@@ -268,10 +268,10 @@ pub fn check_docx_with_profiles(
         }
     }
     if let Some(book) = book {
-        if let Some(toc) = body
+        let mut tocs = body
             .children()
-            .find(|&node| paragraph_style(node) == Some("RevayatTOC"))
-        {
+            .filter(|&node| paragraph_style(node) == Some("RevayatTOC"));
+        if let Some(toc) = tocs.next() {
             let contents = crate::writer::navigation::contents(book)?;
             if contents.has_navigation_only_titles {
                 let expected = contents.entries.iter().map(|(anchor, title)| {
@@ -289,7 +289,8 @@ pub fn check_docx_with_profiles(
                             crate::writer::navigation::title_key(&text_of(node)),
                         )
                     });
-                if actual.ne(expected)
+                if tocs.next().is_some()
+                    || actual.ne(expected)
                     || toc
                         .descendants()
                         .any(|node| node.has_tag_name((W, "fldChar")))

@@ -160,6 +160,20 @@ fn inspect_title(
                 .iter()
                 .any(|finding| finding.code == "publication-navigation")
         );
+        let duplicate = temp.path().join("duplicate.docx");
+        let toc = &main[navigation[0].range()];
+        rewrite_part(&path, &duplicate, "word/document.xml", |xml| {
+            xml.replace(toc, &format!("{toc}{}", toc.replace(title, "Wrong label")))
+        })?;
+        let report = check_docx(&duplicate, Some(&book))?;
+        assert!(
+            !report.summary(None).ok
+                && report
+                    .findings
+                    .iter()
+                    .any(|finding| finding.code == "publication-navigation"),
+            "an extra table of contents must not bypass the navigation check"
+        );
     }
     Ok(TitleEvidence {
         body_matches: body
@@ -216,5 +230,58 @@ fn chapter_titles_control() -> TestResult {
         assert_eq!(evidence.reachable_links, usize::from(toc), "{evidence:?}");
         assert!(evidence.qa_ok, "{evidence:?}");
     }
+    Ok(())
+}
+
+#[test]
+fn chapter_titles_reject_front_matter_in_table_cells() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let assets = temp.path().join("assets");
+    let (mut book, _) = fixture(&assets)?;
+    book.chapters[0].title = "Opening letters".into();
+    book.chapters[0].provenance = Some(revayat_core::ChapterProvenance {
+        source_sha256: sha256_bytes(b"chapter source"),
+        authored_navigation_title: true,
+        ..Default::default()
+    });
+    let path = temp.path().join("original.docx");
+    build_docx(
+        &book,
+        &path,
+        &BuildOptions {
+            assets_dir: assets,
+            ..BuildOptions::default()
+        },
+    )?;
+    let positive = check_docx(&path, Some(&book))?;
+    assert!(positive.summary(None).ok, "{:?}", positive.findings);
+    let mut package = Package::open(&path)?;
+    let main = package.xml("word/document.xml")?;
+    let doc = Document::parse(&main)?;
+    let mut accepted = Vec::new();
+    for style in ["RevayatTOC", "RevayatBookTitle"] {
+        let paragraph = doc
+            .descendants()
+            .find(|node| {
+                node.has_tag_name((W, "p"))
+                    && node.descendants().any(|child| {
+                        child.has_tag_name((W, "pStyle"))
+                            && child.attribute((W, "val")) == Some(style)
+                    })
+            })
+            .ok_or("missing generated paragraph")?;
+        let duplicate = &main[paragraph.range()];
+        let damaged = temp.path().join(format!("{style}.docx"));
+        rewrite_part(&path, &damaged, "word/document.xml", |xml| {
+            xml.replacen("</w:tc>", &format!("{duplicate}</w:tc>"), 1)
+        })?;
+        if check_docx(&damaged, Some(&book))?.summary(None).ok {
+            accepted.push(style);
+        }
+    }
+    assert!(
+        accepted.is_empty(),
+        "unexpected table text passed QA: {accepted:?}"
+    );
     Ok(())
 }

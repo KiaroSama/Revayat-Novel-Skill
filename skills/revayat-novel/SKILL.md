@@ -3,7 +3,7 @@ name: revayat-novel
 description: Use when translating whole books or web novels into Persian and delivering an editable Word file, including PDF, EPUB, DOCX, plain text, website links, and saved chapters. Use for book-length review, layout, quality checks, or resuming a translation.
 license: GPL-3.0-or-later
 allowed-tools: Read, Write, Edit, Bash, Glob, Grep, Task, Agent, AskUserQuestion
-metadata: {"version":"3.6.0","homepage":"https://github.com/KiaroSama/Revayat-Novel-Skill","requires":{"bin":["revayat-novel"],"optional":["tesseract","libreoffice","word"]}}
+metadata: {"version":"3.6.1","homepage":"https://github.com/KiaroSama/Revayat-Novel-Skill","requires":{"bin":["revayat-novel"],"optional":["tesseract","libreoffice","word"]}}
 ---
 
 # Revayat Novel: book translation into Persian
@@ -12,7 +12,7 @@ Follow the [six-stage workflow](references/multi-agent-workflow.md). It has the 
 
 ## Start a book
 
-Use version 3.6.0 and verify its release signatures. Select `--device cpu` for CPU-only processing or
+Use version 3.6.1 and verify its release signatures. Select `--device cpu` for CPU-only processing or
 `--device gpu` to offload scan cleanup, color counts and page compositing.
 If hardware fails, report the CPU fallback. Record the device used with the review.
 Run `pages render` after previewing a PDF page and before recording its review.

@@ -236,13 +236,34 @@ fn observe(base: &Path, agent: Agent, scope: Scope) -> Result<Observation, Insta
         })
     {
         selected.insert(index);
-        report.participants = receipt.record.participants.len();
+        let pointer_current = matches!(agent, Agent::Opencode | Agent::Antigravity | Agent::All)
+            && !receipts[..index].iter().any(|newer| {
+                newer.record.phase == Phase::Committed
+                    && newer
+                        .record
+                        .participants
+                        .iter()
+                        .any(|p| p.destination == pointer)
+            });
+        let participants = receipt
+            .record
+            .participants
+            .iter()
+            .filter(|p| {
+                destinations.contains(&p.destination)
+                    || (pointer_current && p.destination == pointer)
+            })
+            .collect::<Vec<_>>();
+        report.participants = participants.len();
         report.phase = Some(match receipt.record.phase {
             Phase::Prepared => "prepared",
             Phase::RolledBack => "rolled_back",
             Phase::Committed => "committed",
         });
-        match transaction::consistent(base, &receipt.record) {
+        match participants
+            .iter()
+            .try_for_each(|p| transaction::consistent_participant(base, p, receipt.record.phase))
+        {
             Ok(()) if receipt.record.phase == Phase::RolledBack && installed.is_empty() => {}
             Ok(()) => report.status = Status::Unknown,
             Err(InstallError::Conflict(_)) => report.status = Status::Conflict,

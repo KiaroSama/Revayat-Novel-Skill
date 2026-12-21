@@ -322,15 +322,11 @@ pub fn emphasis_signature(text: &str) -> (usize, usize, usize) {
         .iter()
         .filter(|span| span.footnote.is_none())
         .fold((0, 0, 0), |(bold, italic, verbatim), span| {
-            if span.verbatim {
-                (bold, italic, verbatim + 1)
-            } else {
-                (
-                    bold + usize::from(span.bold),
-                    italic + usize::from(span.italic),
-                    verbatim,
-                )
-            }
+            (
+                bold + usize::from(span.bold),
+                italic + usize::from(span.italic),
+                verbatim + usize::from(span.verbatim),
+            )
         })
 }
 

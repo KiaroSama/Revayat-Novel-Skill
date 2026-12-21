@@ -172,6 +172,52 @@ fn prepared_install_recovers_when_only_the_old_directory_has_moved() -> Result<(
 }
 
 #[test]
+fn rolled_back_status_ignores_later_install_of_unrelated_participant() -> Result<(), Box<dyn Error>>
+{
+    for (absent, reinstalled) in [
+        (Agent::Claude, Agent::Kiro),
+        (Agent::Opencode, Agent::Antigravity),
+    ] {
+        let f = Fixture::new()?;
+        let scope = Scope::Project;
+        for agent in [absent, reinstalled] {
+            fs::create_dir(f.base.join(agent.home(scope).ok_or("missing home")?))?;
+        }
+        let installed = install(f.options(Agent::All, scope, false))?;
+        let receipt = installed.receipt.ok_or("missing receipt")?;
+        let mut record: Value = serde_json::from_slice(&fs::read(&receipt)?)?;
+        record["phase"] = json!("prepared");
+        fs::remove_file(&receipt)?;
+        fs::write(f.state().join("journal.json"), serde_json::to_vec(&record)?)?;
+        assert!(!recover(&f.base)?.ok_or("missing recovery")?.committed);
+        assert_eq!(inspect(&f.base, absent, scope).status, Status::Absent);
+        assert_eq!(inspect(&f.base, reinstalled, scope).status, Status::Absent);
+
+        let later = install(f.options(reinstalled, scope, false))?;
+        order_status_receipts(&receipt, &later.receipt.ok_or("missing receipt")?)?;
+        assert_eq!(fs::read(later.destinations[0].join("SKILL.md"))?, b"first");
+        assert_eq!(
+            inspect(&f.base, reinstalled, scope).status,
+            Status::Committed
+        );
+        let before = recovery_snapshot(&f.base)?;
+        assert_eq!(inspect(&f.base, absent, scope).status, Status::Absent);
+        assert_eq!(recovery_snapshot(&f.base)?, before);
+
+        let stage = record["participants"][0]["stage"]
+            .as_str()
+            .ok_or("missing stage")?;
+        fs::write(f.base.join(stage).join("SKILL.md"), b"changed")?;
+        assert_eq!(inspect(&f.base, absent, scope).status, Status::Conflict);
+        assert_eq!(
+            inspect(&f.base, reinstalled, scope).status,
+            Status::Committed
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn invalid_binary_sources_and_damaged_managed_markers_refuse_before_promotion()
 -> Result<(), Box<dyn Error>> {
     let f = Fixture::new()?;

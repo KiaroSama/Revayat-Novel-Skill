@@ -71,7 +71,11 @@ and keeps backups when replacing an installation with `--force`. Add the
 appropriate `bin/` directory to `PATH` if your agent cannot find `revayat-novel`.
 
 `doctor --json` reports the native build target, fonts, manifests, and optional
-tools it can find. Install Tesseract with English (`eng`) and Persian (`fas`)
+tools it can find. Run `revayat-novel doctor --verify-package --root .` in the
+repository to check the bundled font bytes, guides and host manifests. A
+failed integrity check returns a nonzero exit code. Optional tools can be absent.
+
+Install Tesseract with English (`eng`) and Persian (`fas`)
 language packs for OCR as needed. LibreOffice (`soffice`) or Microsoft Word on
 Windows is needed to render Word documents for visual review. The CLI checks
 fixed LibreOffice install paths in platform order. On Linux, it checks
@@ -91,8 +95,10 @@ adapter or a failed dispatch falls back to CPU and reports the reason on stderr.
 OCR, document parsing, Word layout and language review use separate tools.
 This setting only controls computation inside Revayat Novel.
 
-Version 3.6.0 ships with an open [Snyk advisory for naga](https://security.snyk.io/vuln/SNYK-RUST-NAGA-7251687)
-through wgpu. Snyk lists no fixed version. The GPU path compiles only the
+Version 3.6.1 ships with an open [Snyk advisory for naga](https://security.snyk.io/vuln/SNYK-RUST-NAGA-7251687)
+through wgpu. Snyk lists no fixed version.
+[NIST](https://nvd.nist.gov/vuln/detail/CVE-2024-36761) lists versions before 25.0.0.
+Both locked packages are at 31.0.1. The GPU path compiles only the
 bundled `scan.wgsl`. Pages supply pixels and cannot select a shader. The
 `embedded_shader_is_the_only_scan_program` test checks the call and the shader
 bytes. Keep the default CPU mode to skip this path.

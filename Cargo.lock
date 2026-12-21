@@ -100,7 +100,7 @@ version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "76a5cf9d05ffa9c878c447b33b069605e890ebcd36d2761f86367873c2ecaa7f"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -111,7 +111,7 @@ checksum = "2c2d00c1b2d84cef823d89d4da02ad8ff1e76c969e029da990b40f16dc834221"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -398,9 +398,9 @@ dependencies = [
 
 [[package]]
 name = "cipher"
-version = "0.5.2"
+version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8cf2a2c93cd704877c0858356ed03480ff301ee950b43f1cbe4573b088bfa6c"
+checksum = "45b4c992923b8e9b6bbf40cbc26a6e531c07c128d8baf2ec9ff67fddbfaf88b5"
 dependencies = [
  "crypto-common",
  "inout",
@@ -1963,7 +1963,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "54a351c59c9045dfd196da7bc84279dbe6d891c2fc0bb19b988de169dd60f1c9"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -2534,7 +2534,7 @@ dependencies = [
 
 [[package]]
 name = "revayat-cli"
-version = "3.6.0"
+version = "3.6.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -2555,7 +2555,7 @@ dependencies = [
 
 [[package]]
 name = "revayat-core"
-version = "3.6.0"
+version = "3.6.1"
 dependencies = [
  "chrono",
  "fs2",
@@ -2573,7 +2573,7 @@ dependencies = [
 
 [[package]]
 name = "revayat-eval"
-version = "3.6.0"
+version = "3.6.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -2584,7 +2584,7 @@ dependencies = [
 
 [[package]]
 name = "revayat-ingest"
-version = "3.6.0"
+version = "3.6.1"
 dependencies = [
  "encoding_rs",
  "hayro",
@@ -2609,7 +2609,7 @@ dependencies = [
 
 [[package]]
 name = "revayat-installer"
-version = "3.6.0"
+version = "3.6.1"
 dependencies = [
  "fs2",
  "serde",
@@ -2622,7 +2622,7 @@ dependencies = [
 
 [[package]]
 name = "revayat-ooxml"
-version = "3.6.0"
+version = "3.6.1"
 dependencies = [
  "image",
  "quick-xml",
@@ -2636,7 +2636,7 @@ dependencies = [
 
 [[package]]
 name = "revayat-persian"
-version = "3.6.0"
+version = "3.6.1"
 dependencies = [
  "fancy-regex",
  "indexmap",
@@ -2651,7 +2651,7 @@ dependencies = [
 
 [[package]]
 name = "revayat-pipeline"
-version = "3.6.0"
+version = "3.6.1"
 dependencies = [
  "image",
  "revayat-core",
@@ -3613,7 +3613,7 @@ dependencies = [
  "cc",
  "libc",
  "same-file",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -4061,6 +4061,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "windows-sys"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
+dependencies = [
+ "windows-link 0.101.0",
+]
+
+[[package]]
 name = "windows-targets"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4290,7 +4299,7 @@ dependencies = [
  "memchr",
  "nix",
  "typed-path",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "zeroize",
  "zopfli",
 ]

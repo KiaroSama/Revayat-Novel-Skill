@@ -302,6 +302,76 @@ fn literal_lint_control() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+#[test]
+fn raw_technical_literals_are_protected_in_book_lint() -> Result<(), Box<dyn std::error::Error>> {
+    let mut book = BookDocument::new(SourceFormat::Text, "0".repeat(64), "خانه", "fa");
+    let literal = "نشانی https://example.test/كتاب را ببینید.";
+    let ordinary = "نشانی كتاب را ببینید.";
+    book.chapters.push(Chapter {
+        id: "c1".into(),
+        title: "خانه".into(),
+        blocks: vec![
+            paragraph("url", vec![text_run(literal)]),
+            paragraph("prose", vec![text_run(ordinary)]),
+        ],
+        ..Chapter::default()
+    });
+    let report = lint_book(&book)?;
+    assert_eq!(
+        report
+            .findings
+            .iter()
+            .filter(|finding| finding.issue.code == "arabic-forms")
+            .map(|finding| finding.unit.as_str())
+            .collect::<Vec<_>>(),
+        ["prose"]
+    );
+    assert!(revayat_persian::falint::lint_text(literal)?.is_empty());
+    assert!(
+        revayat_persian::falint::lint_text(ordinary)?
+            .iter()
+            .any(|issue| issue.code == "arabic-forms")
+    );
+    Ok(())
+}
+
+#[test]
+fn quoted_technical_literals_keep_quote_balance() -> Result<(), Box<dyn std::error::Error>> {
+    for (text, unclosed, arabic_forms) in [
+        ("«https://example.test/كتاب»", false, false),
+        ("«https://example.test/كتاب».", false, false),
+        ("«https://example.test/كتاب»،", false, false),
+        ("«https://example.test/كتاب»،كتاب را دید.", false, true),
+        ("«https://example.test/كتاب", true, false),
+    ] {
+        let mut book = BookDocument::new(SourceFormat::Text, "0".repeat(64), "خانه", "fa");
+        book.chapters.push(Chapter {
+            id: "c1".into(),
+            title: "خانه".into(),
+            blocks: vec![paragraph("p1", vec![text_run(text)])],
+            ..Chapter::default()
+        });
+        let book_lint = lint_book(&book)?;
+        let text_lint = revayat_persian::falint::lint_text(text)?;
+        for (code, expected) in [("guillemets", unclosed), ("arabic-forms", arabic_forms)] {
+            assert_eq!(
+                book_lint
+                    .findings
+                    .iter()
+                    .any(|finding| finding.issue.code == code),
+                expected,
+                "{text}"
+            );
+            assert_eq!(
+                text_lint.iter().any(|issue| issue.code == code),
+                expected,
+                "{text}"
+            );
+        }
+    }
+    Ok(())
+}
+
 fn text_run(text: &str) -> TextRun {
     TextRun {
         text: text.into(),

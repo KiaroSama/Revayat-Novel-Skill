@@ -123,6 +123,19 @@ fn literal_inline_markup_roundtrips_backticks_and_controls() {
 }
 
 #[test]
+fn literal_inline_markup_preserves_emphasis_in_the_review_signature() {
+    for (marked, signature) in [
+        ("**`id-42`**", (1, 0, 1)),
+        ("*`id-42`*", (0, 1, 1)),
+        ("***`id-42`***", (1, 1, 1)),
+    ] {
+        assert_eq!(verbatim_spans(marked), verbatim_spans("`id-42`"));
+        assert_eq!(emphasis_signature("`id-42`"), (0, 0, 1));
+        assert_eq!(emphasis_signature(marked), signature);
+    }
+}
+
+#[test]
 fn naming_and_segment_edges() {
     assert!(!is_safe_filename("CON.txt"));
     assert!(!is_safe_filename("../book"));

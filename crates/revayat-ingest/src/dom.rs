@@ -430,9 +430,10 @@ impl<F: FnMut(&str, &str, String) -> Result<Option<Block>, IngestError>> Dom<'_,
         Ok(out)
     }
 
-    fn table(&mut self, table: ElementRef<'_>, depth: usize) -> Result<Block, IngestError> {
+    fn table(&mut self, table: ElementRef<'_>, depth: usize) -> Result<Option<Block>, IngestError> {
+        let web = self.web;
         let mut rows = Vec::new();
-        for child in table.child_elements() {
+        for child in table.child_elements().filter(|&el| !excluded(el, web)) {
             let is_group = matches!(child.value().name(), "thead" | "tbody" | "tfoot");
             let candidates: Vec<_> = if is_group {
                 child.child_elements().collect()
@@ -441,7 +442,7 @@ impl<F: FnMut(&str, &str, String) -> Result<Option<Block>, IngestError>> Dom<'_,
             };
             for row in candidates
                 .into_iter()
-                .filter(|el| el.value().name() == "tr")
+                .filter(|&el| el.value().name() == "tr" && !excluded(el, web))
             {
                 let mut out = TableRow {
                     header: child.value().name() == "thead",
@@ -449,7 +450,7 @@ impl<F: FnMut(&str, &str, String) -> Result<Option<Block>, IngestError>> Dom<'_,
                 };
                 for cell in row
                     .child_elements()
-                    .filter(|el| matches!(el.value().name(), "td" | "th"))
+                    .filter(|&el| matches!(el.value().name(), "td" | "th") && !excluded(el, web))
                 {
                     out.header |= cell.value().name() == "th";
                     let span = |attribute| {
@@ -468,10 +469,10 @@ impl<F: FnMut(&str, &str, String) -> Result<Option<Block>, IngestError>> Dom<'_,
                 }
             }
         }
-        Ok(Block::Table {
+        Ok((!rows.is_empty()).then(|| Block::Table {
             id: self.id(),
             rows,
-        })
+        }))
     }
 
     fn walk(
@@ -624,13 +625,14 @@ impl<F: FnMut(&str, &str, String) -> Result<Option<Block>, IngestError>> Dom<'_,
                     self.flush(out, pending, level);
                     pending.mark(el);
                     let first = out.len();
+                    let web = self.web;
                     for caption in el
                         .child_elements()
-                        .filter(|c| c.value().name() == "caption")
+                        .filter(|&c| c.value().name() == "caption" && !excluded(c, web))
                     {
                         out.extend(self.flow(caption, depth + 1)?);
                     }
-                    out.push(self.table(el, depth + 1)?);
+                    out.extend(self.table(el, depth + 1)?);
                     if let Some(id) = first_bookmark(&out[first..]) {
                         self.anchors.attach(pending, id);
                     }

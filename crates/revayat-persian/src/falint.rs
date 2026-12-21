@@ -14,7 +14,9 @@ use std::{
 
 const LETTERS: &str = "ء-غف-يٮ-ۓۺ-ۿ";
 const WORD: &str = r"\pL\pN_";
-const LITERALS: &str = r"(?xi)(?:https?://|www\.)\S+|[\pL\pN_.+-]+@[\pL\pN_-]+\.[\pL\pN_.-]+|(?<![\pL\pN_])[0-9]{1,4}(?:[.:/-][0-9]{1,4})+(?![\pL\pN_])|(?<![\pL\pN_])[A-Za-zİı][\pL\pN_.'’\-]*(?<=[\pL\pN_])(?![\pL\pN_])";
+const URL_PREFIX: &str = r"(?xi)(?:https?://|www\.)";
+const TECHNICAL_LITERALS: &str = r"[\pL\pN_.+-]+@[\pL\pN_-]+\.[\pL\pN_.-]+|(?<![\pL\pN_])[0-9]{1,4}(?:[.:/-][0-9]{1,4})+(?![\pL\pN_])";
+const LATIN_LITERAL: &str = r"(?<![\pL\pN_])[A-Za-zİı][\pL\pN_.'’\-]*(?<=[\pL\pN_])(?![\pL\pN_])";
 
 macro_rules! rx {
     ($pattern:expr) => {{
@@ -51,7 +53,11 @@ pub fn mask_literals(text: &str) -> Result<(String, Vec<&str>), fancy_regex::Err
     let mut keep = Vec::new();
     let mut masked = String::new();
     let mut start = 0;
-    for found in rx!(format!(r"{LITERALS}|\x00")).find_iter(text) {
+    for found in rx!(format!(
+        r"{URL_PREFIX}\S+|{TECHNICAL_LITERALS}|{LATIN_LITERAL}|\x00"
+    ))
+    .find_iter(text)
+    {
         let found = found?;
         masked.push_str(&text[start..found.start()]);
         masked.push_str(&format!("\0{}\0", keep.len()));
@@ -74,22 +80,39 @@ pub fn unmask_literals(text: &str, keep: &[&str]) -> Result<String, fancy_regex:
 
 pub fn blank_protected(text: &str, latin: bool) -> Result<String, fancy_regex::Error> {
     let word = rx!(r"^[A-Za-z][\pL\pN_.'’\-]*$");
-    replace(text, rx!(LITERALS), |c: &Cap<'_>| {
-        if !latin && word.is_match(&c[0]).unwrap_or(false) {
-            c[0].to_owned()
-        } else {
-            " ".repeat(c[0].chars().count())
-        }
-    })
+    replace(
+        text,
+        rx!(format!(
+            r"{URL_PREFIX}\S+|{TECHNICAL_LITERALS}|{LATIN_LITERAL}"
+        )),
+        |c: &Cap<'_>| {
+            if !latin && word.is_match(&c[0]).unwrap_or(false) {
+                c[0].to_owned()
+            } else {
+                " ".repeat(c[0].chars().count())
+            }
+        },
+    )
+}
+
+fn blank_lint_literals(text: &str) -> Result<String, fancy_regex::Error> {
+    // Quote delimiters and any following prose remain visible to the linter.
+    replace(
+        text,
+        rx!(format!(r#"{URL_PREFIX}[^\s«»“”"]+|{TECHNICAL_LITERALS}"#)),
+        |c: &Cap<'_>| " ".repeat(c[0].chars().count()),
+    )
 }
 
 pub(crate) fn literal_ranges(
     text: &str,
 ) -> Result<Vec<std::ops::Range<usize>>, fancy_regex::Error> {
-    rx!(LITERALS)
-        .find_iter(text)
-        .map(|m| m.map(|m| m.range()))
-        .collect()
+    rx!(format!(
+        r"{URL_PREFIX}\S+|{TECHNICAL_LITERALS}|{LATIN_LITERAL}"
+    ))
+    .find_iter(text)
+    .map(|m| m.map(|m| m.range()))
+    .collect()
 }
 
 fn replace(text: &str, pattern: &Regex, rep: impl Replacer) -> Result<String, fancy_regex::Error> {
@@ -250,7 +273,7 @@ pub struct Issue {
 }
 
 pub fn lint_text(text: &str) -> Result<Vec<Issue>, fancy_regex::Error> {
-    lint_prose(&prose(text), true)
+    lint_prose(&blank_lint_literals(&prose(text))?, true)
 }
 
 fn lint_prose(plain: &str, local_quotes: bool) -> Result<Vec<Issue>, fancy_regex::Error> {
@@ -357,22 +380,23 @@ pub struct Report {
 }
 
 fn published_prose(text: PublishedText<'_>) -> Result<String, fancy_regex::Error> {
-    match text {
-        PublishedText::Plain(text) => Ok(prose(text)),
+    let plain = match text {
+        PublishedText::Plain(text) => prose(text),
         PublishedText::Runs(runs) => {
             let mut visible = String::new();
             for run in runs {
                 if run.verbatim || run.footnote_ref.is_some() {
                     visible.push(' ');
                 } else if run.hyperlink.is_some() {
-                    visible.push_str(&blank_protected(&run.text, false)?);
+                    visible.push_str(&blank_lint_literals(&run.text)?);
                 } else {
                     visible.push_str(&run.text);
                 }
             }
-            Ok(prose(&visible))
+            prose(&visible)
         }
-    }
+    };
+    blank_lint_literals(&plain)
 }
 
 fn quote_group_starts<'a>(blocks: &'a [Block], starts: &mut BTreeSet<&'a str>) {

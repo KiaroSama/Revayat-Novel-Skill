@@ -1,4 +1,4 @@
-# Revayat Novel 3.6.0 for OpenCode
+# Revayat Novel 3.6.1 for OpenCode
 
 Use the standalone Agent Skills loader in OpenCode. Add the five folders under
 `skills/` to the skill search path, retaining their names and relative assets.

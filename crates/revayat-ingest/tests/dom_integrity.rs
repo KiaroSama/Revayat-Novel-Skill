@@ -83,6 +83,36 @@ fn visible_chapters_refuse_missing_notes_and_unrepresentable_math() -> Result<()
 }
 
 #[test]
+fn html_visibility_selects_the_visible_chapter() -> Result<(), Box<dyn Error>> {
+    let chapter = parse_html_chapter(
+        "<div hidden><article><p>A much longer hidden duplicate chapter.</p></article></div><article><p>Keep this.</p></article>",
+        None,
+        None,
+    )?;
+    assert_eq!(chapter.blocks.len(), 1);
+    assert_eq!(chapter.blocks[0].runs()[0].text, "Keep this.");
+    Ok(())
+}
+
+#[test]
+fn html_visibility_omits_hidden_table_content() -> Result<(), Box<dyn Error>> {
+    let chapter = parse_html_chapter(
+        "<article><table><caption hidden>Hidden caption</caption><thead aria-hidden='true'><tr><th>Hidden heading</th></tr></thead><tbody><tr hidden><td>Hidden row</td></tr><tr><td>Visible cell</td><td hidden>Hidden cell</td></tr></tbody></table><table><tbody hidden><tr><td>Hidden table</td></tr></tbody></table><p>Visible text</p></article>",
+        None,
+        None,
+    )?;
+    assert_eq!(chapter.blocks.len(), 2);
+    let Block::Table { rows, .. } = &chapter.blocks[0] else {
+        return Err("expected visible table".into());
+    };
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].cells.len(), 1);
+    assert_eq!(rows[0].cells[0].blocks[0].runs()[0].text, "Visible cell");
+    assert_eq!(chapter.blocks[1].runs()[0].text, "Visible text");
+    Ok(())
+}
+
+#[test]
 fn formatted_html_fragments_resolve_to_one_source_anchor() -> Result<(), Box<dyn Error>> {
     let doc = "<article><p><a href='#landing'>Read <b>the end</b></a></p><h2 id='landing'>The end</h2></article>";
     let chapter = parse_html_chapter(doc, Some("https://example.org/story"), None)?;

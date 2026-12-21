@@ -247,6 +247,150 @@ fn protected_runs_keep_native_style_and_literal_markup_in_nested_cells() -> Test
 }
 
 #[test]
+fn strict_merge_preserves_literal_emphasis() -> TestResult {
+    for (bold, italic, marker) in [(true, false, "**"), (false, true, "*"), (true, true, "***")] {
+        let mut book = book();
+        book.chapters.push(Chapter {
+            id: "chapter".into(),
+            title: "Letters".into(),
+            index: 1,
+            blocks: vec![paragraph(
+                "body",
+                vec![
+                    run("Read "),
+                    TextRun {
+                        bold,
+                        italic,
+                        verbatim: true,
+                        ..run("Keep  A")
+                    },
+                    run(" twice."),
+                ],
+            )],
+            ..Default::default()
+        });
+        let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+        let work = temp.path();
+        let path = work.join("book.json");
+        save_book(&path, &book)?;
+        let before = fs::read(&path)?;
+        let dir = work.join("chunks");
+        let plan = chunk::build_worksheets(&book, &dir, ChunkBudget::default())?;
+        let invalid = format!("{marker}Read{marker} `Keep  A` twice.");
+        let valid = format!("Read {marker}`Keep  A`{marker} again.");
+        for sheet in &plan.sheets {
+            let mut reply = sheet.clone();
+            if let Some(unit) = reply.units.iter_mut().find(|unit| unit.id == "body") {
+                assert_eq!(unit.text, format!("Read {marker}`Keep  A`{marker} twice."));
+                unit.text = invalid.clone();
+            }
+            fs::write(dir.join(reply.reply_filename()), reply.to_markdown())?;
+        }
+        assert!(merge::merge_work_dir(work).is_err(), "{marker}");
+        assert_eq!(fs::read(&path)?, before);
+        assert_eq!(chunk::chunk_status(&book, &dir)?.invalid, 1);
+
+        for sheet in &plan.sheets {
+            let mut reply = sheet.clone();
+            if let Some(unit) = reply.units.iter_mut().find(|unit| unit.id == "body") {
+                unit.text = valid.clone();
+            }
+            fs::write(dir.join(reply.reply_filename()), reply.to_markdown())?;
+        }
+        merge::merge_work_dir(work)?;
+        let result = load_book(&path)?;
+        let runs = result.chapters[0].blocks[0].runs();
+        assert_eq!(runs[1], book.chapters[0].blocks[0].runs()[1]);
+        assert_eq!(runs[2].text, " again.");
+    }
+    Ok(())
+}
+
+#[test]
+fn strict_merge_restores_separator_after_literal_or_note() -> TestResult {
+    for (protected, marker) in [
+        (
+            TextRun {
+                bold: true,
+                verbatim: true,
+                ..run("Keep  A")
+            },
+            "**`Keep  A`**",
+        ),
+        (
+            TextRun {
+                footnote_ref: Some("fn0001".into()),
+                ..Default::default()
+            },
+            "[[fn:fn0001]]",
+        ),
+    ] {
+        let mut book = book();
+        let following = format!(" {}", "word ".repeat(140));
+        book.chapters.push(Chapter {
+            id: "chapter".into(),
+            title: "Letters".into(),
+            index: 1,
+            blocks: vec![paragraph(
+                "body",
+                vec![run("Read "), protected.clone(), run(&following)],
+            )],
+            ..Default::default()
+        });
+        if protected.footnote_ref.is_some() {
+            book.footnotes.push(Footnote {
+                id: "fn0001".into(),
+                number: 1,
+                origin_chapter: Some("chapter".into()),
+                anchor_block: Some("body".into()),
+                blocks: vec![paragraph("note", vec![run("Source note.")])],
+                ..Default::default()
+            });
+        }
+        let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+        let work = temp.path();
+        let path = work.join("book.json");
+        save_book(&path, &book)?;
+        let dir = work.join("chunks");
+        let plan = chunk::build_worksheets(
+            &book,
+            &dir,
+            ChunkBudget {
+                max_chars: 250,
+                max_tokens: 250,
+            },
+        )?;
+        for trim in [false, true] {
+            for sheet in &plan.sheets {
+                let mut reply = sheet.clone();
+                for unit in &mut reply.units {
+                    match unit.id.as_str() {
+                        "body#1" => {
+                            assert_eq!(unit.text, format!("Read {marker}"));
+                            unit.text = format!("Please read {marker}");
+                        }
+                        "body#2" if trim => {
+                            assert!(unit.text.starts_with(' '));
+                            unit.text = unit.text.trim_start().into();
+                        }
+                        _ => {}
+                    }
+                }
+                fs::write(dir.join(reply.reply_filename()), reply.to_markdown())?;
+            }
+            merge::merge_work_dir(work)?;
+            let merged = load_book(&path)?;
+            assert_eq!(
+                merged.chapters[0].blocks[0].runs(),
+                [run("Please read "), protected.clone(), run(&following)],
+                "{marker}, trim={trim}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn protected_spans_case() -> TestResult {
     let mut book = book();
     let formatted = vec![

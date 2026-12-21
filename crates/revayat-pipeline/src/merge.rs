@@ -323,21 +323,31 @@ fn join_units(
                     .and_then(|span: &InlineSpan| {
                         span.text
                             .rsplit_once(|ch: char| !ch.is_whitespace())
-                            .map(|(_, end)| end)
+                            .map(|(_, end)| (span, end))
                     })
-                    .filter(|end| !end.is_empty())
+                    .filter(|(_, end)| !end.is_empty())
                     .or_else(|| {
                         source_spans
                             .first()
                             .and_then(|span| {
                                 span.text
                                     .split_once(|ch: char| !ch.is_whitespace())
-                                    .map(|(start, _)| start)
+                                    .map(|(start, _)| (span, start))
                             })
-                            .filter(|start| !start.is_empty())
+                            .filter(|(_, start)| !start.is_empty())
                     });
-                if let Some(separator) = separator {
-                    previous.text.push_str(separator);
+                if let Some((source, separator)) = separator {
+                    if previous.verbatim || previous.footnote.is_some() {
+                        joined_target.push(InlineSpan {
+                            text: separator.into(),
+                            bold: source.bold,
+                            italic: source.italic,
+                            protected_run: source.protected_run,
+                            ..Default::default()
+                        });
+                    } else {
+                        previous.text.push_str(separator);
+                    }
                 }
             }
             joined_source.extend(source_spans);

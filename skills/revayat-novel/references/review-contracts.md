@@ -22,7 +22,7 @@ revayat-novel fluency status <work>
 
 You can prepare the first fluency sheets before meaning approval. Record the fluency review only after meaning is accepted. If the accepted meaning review changes after a fluency review has been recorded, issue fresh fluency sheets and review them before recording a new response. Replaying the same response while the approval is current leaves the record unchanged.
 
-The fluency reviewer must read and apply both `persian` and `persian-writing` through [Writing voice](writing-voice.md). Read connected narration and dialogue across unit boundaries, then record findings against the exact unit IDs. Each proposed edit has `id` and `text`. Use an empty edits array only after a complete no-change review. Flag uncertainty separately by source unit ID. Preserve protected literals, footnote references, and locked terms in edits.
+The fluency reviewer must read and apply both `persian` and `persian-writing` through [Writing voice](writing-voice.md). Read connected narration and dialogue across unit boundaries, then record findings against the exact unit IDs. Each proposed edit has `id` and `text`. Use an empty edits array only after a complete no-change review. Flag uncertainty separately by source unit ID. Preserve protected literals, footnote references, and locked terms in edits. Keep each literal’s bold and italic formatting on that literal. Moving the same styling to a different word fails the preservation check.
 
 ## Apply and recheck
 

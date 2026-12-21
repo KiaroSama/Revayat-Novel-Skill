@@ -149,7 +149,10 @@ pub(super) fn compare_text_blocks<'a>(
                         .descendants()
                         .any(|node| node.has_tag_name((W, "drawing")))
             });
-        if !generated_caption && !matches!(style, Some("RevayatTOC" | "RevayatBookTitle")) {
+        let generated_front_matter = root.has_tag_name((W, "body"))
+            && p.parent() == Some(root)
+            && matches!(style, Some("RevayatTOC" | "RevayatBookTitle"));
+        if !generated_caption && !generated_front_matter {
             problem(
                 report,
                 "publication-text",

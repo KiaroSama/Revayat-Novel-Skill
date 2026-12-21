@@ -112,6 +112,7 @@ fn chapter(
     ] {
         if let Some(el) = doc
             .select(&dom::selector(css)?)
+            .filter(|&el| dom::visible(el, true))
             .max_by_key(|&el| el.text().map(str::len).sum::<usize>())
         {
             root = el;
