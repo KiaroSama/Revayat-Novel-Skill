@@ -2534,7 +2534,7 @@ dependencies = [
 
 [[package]]
 name = "revayat-cli"
-version = "3.6.1"
+version = "3.7.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2555,7 +2555,7 @@ dependencies = [
 
 [[package]]
 name = "revayat-core"
-version = "3.6.1"
+version = "3.7.0"
 dependencies = [
  "chrono",
  "fs2",
@@ -2573,7 +2573,7 @@ dependencies = [
 
 [[package]]
 name = "revayat-eval"
-version = "3.6.1"
+version = "3.7.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2584,7 +2584,7 @@ dependencies = [
 
 [[package]]
 name = "revayat-ingest"
-version = "3.6.1"
+version = "3.7.0"
 dependencies = [
  "encoding_rs",
  "hayro",
@@ -2609,7 +2609,7 @@ dependencies = [
 
 [[package]]
 name = "revayat-installer"
-version = "3.6.1"
+version = "3.7.0"
 dependencies = [
  "fs2",
  "serde",
@@ -2622,7 +2622,7 @@ dependencies = [
 
 [[package]]
 name = "revayat-ooxml"
-version = "3.6.1"
+version = "3.7.0"
 dependencies = [
  "image",
  "quick-xml",
@@ -2636,7 +2636,7 @@ dependencies = [
 
 [[package]]
 name = "revayat-persian"
-version = "3.6.1"
+version = "3.7.0"
 dependencies = [
  "fancy-regex",
  "indexmap",
@@ -2651,7 +2651,7 @@ dependencies = [
 
 [[package]]
 name = "revayat-pipeline"
-version = "3.6.1"
+version = "3.7.0"
 dependencies = [
  "image",
  "revayat-core",

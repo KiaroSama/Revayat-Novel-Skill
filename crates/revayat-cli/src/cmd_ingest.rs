@@ -19,6 +19,8 @@ use revayat_ingest::{
 use revayat_ooxml::read_docx;
 use serde::Serialize;
 
+mod batch_scan;
+
 #[derive(Args)]
 pub struct ExtractArgs {
     /// Source file (.docx, .epub, .pdf, .html, .htm, .txt, .md) or directory of HTML chapters in lexical path order
@@ -60,6 +62,8 @@ pub struct WebImportArgs {
 
 #[derive(Subcommand)]
 pub enum CleanScanCmd {
+    /// Survey, clean or preview multiple scans in one process. A failed file does not stop later pages
+    Batch(batch_scan::BatchArgs),
     /// Inspect scanned raster image dimensions and contrast
     Survey {
         /// Single raster image to survey
@@ -337,6 +341,7 @@ pub fn run_web_import(args: WebImportArgs) -> Result<u8> {
 
 pub fn run_clean_scan(cmd: CleanScanCmd) -> Result<u8> {
     match cmd {
+        CleanScanCmd::Batch(args) => return batch_scan::run(args),
         CleanScanCmd::Survey { input, json } => {
             let report = survey(&input)?;
             if json {

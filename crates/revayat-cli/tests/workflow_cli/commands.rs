@@ -1,5 +1,7 @@
 use super::*;
 
+#[path = "batch_scan.rs"]
+mod batch_scan;
 #[path = "delivery.rs"]
 mod delivery;
 #[path = "environment.rs"]

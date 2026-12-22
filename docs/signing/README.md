@@ -13,7 +13,7 @@ A retry refuses drafts, prereleases and responses missing either publication fla
 Run these commands in PowerShell, replacing the file name if you downloaded the ARM64 build:
 
 ```powershell
-$signature = Get-AuthenticodeSignature -LiteralPath ./revayat-novel-3.6.1-windows-x64.exe
+$signature = Get-AuthenticodeSignature -LiteralPath ./revayat-novel-3.7.0-windows-x64.exe
 $signature | Format-List Status, StatusMessage, SignerCertificate, TimeStamperCertificate
 $signature.SignerCertificate.Thumbprint
 ```
@@ -22,12 +22,12 @@ The signer thumbprint must be `9914D665F5EE65433E098B84A6F3E50891B18087`, matchi
 
 ## Linux Ed25519 and checksums
 
-Use OpenSSL 3 with [`revayat-novel-release-ed25519.pub.pem`](revayat-novel-release-ed25519.pub.pem) from this directory. Verify the signature on the checksum list before relying on it. If you downloaded the Linux ARM64 build, replace both `revayat-novel-3.6.1-linux-x64` and `revayat-novel-3.6.1-linux-x64.sig` with `revayat-novel-3.6.1-linux-arm64` and `revayat-novel-3.6.1-linux-arm64.sig`:
+Use OpenSSL 3 with [`revayat-novel-release-ed25519.pub.pem`](revayat-novel-release-ed25519.pub.pem) from this directory. Verify the signature on the checksum list before relying on it. If you downloaded the Linux ARM64 build, replace both `revayat-novel-3.7.0-linux-x64` and `revayat-novel-3.7.0-linux-x64.sig` with `revayat-novel-3.7.0-linux-arm64` and `revayat-novel-3.7.0-linux-arm64.sig`:
 
 ```bash
 openssl pkeyutl -verify -pubin -inkey revayat-novel-release-ed25519.pub.pem -rawin -in SHA256SUMS.txt -sigfile SHA256SUMS.txt.sig
 sha256sum --check --ignore-missing SHA256SUMS.txt
-openssl pkeyutl -verify -pubin -inkey revayat-novel-release-ed25519.pub.pem -rawin -in revayat-novel-3.6.1-linux-x64 -sigfile revayat-novel-3.6.1-linux-x64.sig
+openssl pkeyutl -verify -pubin -inkey revayat-novel-release-ed25519.pub.pem -rawin -in revayat-novel-3.7.0-linux-x64 -sigfile revayat-novel-3.7.0-linux-x64.sig
 ```
 
 Confirm that your binary is listed as `OK`. On Windows, run `Get-FileHash -Algorithm SHA256 -LiteralPath <binary>` in PowerShell and compare it with the matching line in the verified list. Stop if a signature or checksum fails.
@@ -37,7 +37,7 @@ Confirm that your binary is listed as `OK`. On Windows, run `Get-FileHash -Algor
 Use an authenticated GitHub CLI to check that the binary came from this repository's release workflow:
 
 ```bash
-gh attestation verify revayat-novel-3.6.1-linux-x64 --repo KiaroSama/Revayat-Novel-Skill --signer-workflow KiaroSama/Revayat-Novel-Skill/.github/workflows/release.yml
+gh attestation verify revayat-novel-3.7.0-linux-x64 --repo KiaroSama/Revayat-Novel-Skill --signer-workflow KiaroSama/Revayat-Novel-Skill/.github/workflows/release.yml
 ```
 
 Replace the file name with the binary you downloaded. Provenance covers the binaries, not the detached signature files.

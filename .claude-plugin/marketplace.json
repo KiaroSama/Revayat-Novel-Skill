@@ -12,7 +12,7 @@
       "name": "revayat-novel",
       "source": "./",
       "description": "Translate books into Persian with a six-stage multi-agent workflow. A pure-Rust native binary builds Word files with the bundled Vazirmatn font.",
-      "version": "3.6.1",
+      "version": "3.7.0",
       "author": {
         "name": "Kiaro Sama",
         "url": "https://github.com/KiaroSama",

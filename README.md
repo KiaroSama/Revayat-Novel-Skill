@@ -95,7 +95,7 @@ adapter or a failed dispatch falls back to CPU and reports the reason on stderr.
 OCR, document parsing, Word layout and language review use separate tools.
 This setting only controls computation inside Revayat Novel.
 
-Version 3.6.1 ships with an open [Snyk advisory for naga](https://security.snyk.io/vuln/SNYK-RUST-NAGA-7251687)
+Version 3.7.0 ships with an open [Snyk advisory for naga](https://security.snyk.io/vuln/SNYK-RUST-NAGA-7251687)
 through wgpu. Snyk lists no fixed version.
 [NIST](https://nvd.nist.gov/vuln/detail/CVE-2024-36761) lists versions before 25.0.0.
 Both locked packages are at 31.0.1. The GPU path compiles only the
@@ -105,6 +105,19 @@ bytes. Keep the default CPU mode to skip this path.
 
     revayat-novel --device cpu clean-scan survey page.png
     revayat-novel --device gpu clean-scan run page.png --out clean.png
+
+### Scan a batch of pages
+
+    revayat-novel clean-scan batch scans --mode survey --json
+    revayat-novel clean-scan batch page01.png page02.jpg --mode preview --out previews
+    revayat-novel --device gpu clean-scan batch scans --out cleaned --json
+
+Use a new output directory for cleanup or preview. The default mode is `run`.
+The command processes one page at a time and initializes the selected device once.
+Files keep their argument order. Each folder contributes its immediate images in
+filename order. An unreadable page gets an error and keeps its number. Later
+pages still run. Check the exit status and the [per-page report](skills/revayat-novel/references/watermarks.md#batch-scanning)
+before using the output.
 
 A PDF project keeps a private copy of its source and per-page evidence.
 Run `pages render WORK PAGE` after preview and before review. Keep the work

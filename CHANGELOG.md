@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.7.0
+
+- Use `clean-scan batch` to survey, clean or preview folders and individual scans in one invocation. The GPU initializes once when selected. CPU remains the default.
+- Review ordered results with `--json`. A damaged file leaves a gap in the numbered outputs and the remaining pages continue. The command exits with a failure status if any page failed.
+- The [naga advisory](https://security.snyk.io/vuln/SNYK-RUST-NAGA-7251687) remains open. Snyk lists no fixed version. The locked naga and wgpu 31.0.1 are outside the [NIST range](https://nvd.nist.gov/vuln/detail/CVE-2024-36761). GPU mode uses only the embedded scan shader.
+
 ## 3.6.1
 
 - Reject a worksheet that drops bold or italic styling from literal text or moves the styling to another word.

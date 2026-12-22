@@ -47,7 +47,7 @@ columns, pale artwork, overlapping text and images, or fragmented candidates.
 
 Retain the original assets byte for byte, with encoded format, SHA-256, pixel dimensions, and authored placement where available. A resized drawing may still refer to original image bytes. If the illustration is part of an entire scan rather than a separate image object, any crop is a derivative. Keep the source page intact and record the crop coordinates and source identity. Never label a crop, deskewed image, or cleaned scan as the original.
 
-If a watermark or poor scan interferes with recognition, follow [watermarks.md](watermarks.md) and run `revayat-novel clean-scan survey`, `revayat-novel clean-scan preview`, and `revayat-novel clean-scan run` on a single page raster at a time. Keep the original PDF and compare the separate PNG results. A cleanup derivative provides no OCR coverage evidence. Compare the result and use a cleaned copy only for the role it was verified to serve.
+If a watermark or poor scan interferes with recognition, follow [watermarks.md](watermarks.md) and run `revayat-novel clean-scan survey`, `revayat-novel clean-scan preview`, and `revayat-novel clean-scan run` for a single page. For multiple rasters, use `revayat-novel clean-scan batch` and review every failed item before proceeding. Keep the original PDF and compare the separate PNG results. A cleanup derivative provides no OCR coverage evidence. Compare the result and use a cleaned copy only for the role it was verified to serve.
 
 ## When extraction is incomplete
 
