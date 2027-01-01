@@ -1,4 +1,4 @@
-use crate::{BookDocument, CoreError, PageGeometry, PublishedKind};
+use crate::{BookDocument, CoreError, PageGeometry, PageNumbering, PublishedKind};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,6 +28,9 @@ pub struct DocumentSection {
     pub index: usize,
     /// Exclusive end in the flattened sequence of top-level body blocks.
     pub end: usize,
+    /// Absent for old books and default decimal numbering without a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_numbering: Option<PageNumbering>,
     pub geometry: PageGeometry,
     pub kind: SectionKind,
     pub header_distance: u32,
@@ -41,6 +44,7 @@ impl Default for DocumentSection {
         Self {
             index: 0,
             end: 0,
+            page_numbering: None,
             geometry: PageGeometry::default(),
             kind: SectionKind::NextPage,
             header_distance: 720,
@@ -85,6 +89,14 @@ impl BookDocument {
         for section in &self.sections {
             let geometry = section.geometry;
             geometry.validate()?;
+            if section
+                .page_numbering
+                .is_some_and(|numbering| !numbering.valid_start() || numbering.is_default())
+            {
+                return Err(CoreError::InvalidBook(
+                    "invalid or redundant section page numbering".into(),
+                ));
+            }
             if section.end > count
                 || previous.is_some_and(|(index, end)| section.index <= index || section.end < end)
             {
@@ -151,6 +163,13 @@ impl BookDocument {
                 current.end = kept;
                 if !owns {
                     current.furniture = Furniture::default();
+                    // A slice beginning partway through a section has no
+                    // proven original page number. Do not restart it as if it
+                    // contained the authored first block; keep only format.
+                    if let Some(mut numbering) = current.page_numbering {
+                        numbering.start = None;
+                        current.page_numbering = (!numbering.is_default()).then_some(numbering);
+                    }
                 }
                 self.sections.push(current);
             }

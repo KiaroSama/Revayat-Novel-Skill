@@ -235,6 +235,34 @@ fn list_labels_and_page_geometry_reject_invalid_layout_values() -> TestResult {
         ));
     }
     assert!(PageGeometry::from_points(100.0, 100.0, [50.0; 4]).is_err());
+    let old_section = concat!(
+        "{\"index\":0,\"end\":0,\"geometry\":{",
+        "\"width_twips\":9354,\"height_twips\":13323,",
+        "\"margin_top_twips\":1240,\"margin_bottom_twips\":1240,",
+        "\"margin_inner_twips\":1240,\"margin_outer_twips\":1000,",
+        "\"orientation\":\"portrait\"},\"kind\":\"nextPage\",",
+        "\"header_distance\":720,\"footer_distance\":720,\"gutter\":0,",
+        "\"furniture\":{\"header\":null,\"footer\":null,",
+        "\"header_page\":false,\"footer_page\":false}}"
+    );
+    let section: DocumentSection = serde_json::from_str(old_section)?;
+    assert_eq!(section, DocumentSection::default());
+    assert_eq!(serde_json::to_string(&section)?, old_section);
+    let mut book = BookDocument::new(SourceFormat::Docx, sha256_bytes(b"numbering"), "", "fa");
+    book.sections.push(section);
+    for start in [0, 1, i32::MAX as u32] {
+        book.sections[0].page_numbering = Some(PageNumbering {
+            format: PageNumberFormat::Decimal,
+            start: Some(start),
+        });
+        let serialized = book.to_json()?;
+        assert_eq!(BookDocument::from_json(serialized)?, book);
+    }
+    book.sections[0].page_numbering = Some(PageNumbering {
+        format: PageNumberFormat::Decimal,
+        start: Some(i32::MAX as u32 + 1),
+    });
+    assert!(book.validate().is_err());
     Ok(())
 }
 

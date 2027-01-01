@@ -659,6 +659,10 @@ fn a_running_head_has_one_translation_owner_across_shards() -> TestResult {
     source.sections = vec![
         revayat_core::DocumentSection {
             end: 2,
+            page_numbering: Some(revayat_core::PageNumbering {
+                format: revayat_core::PageNumberFormat::LowerRoman,
+                start: Some(5),
+            }),
             furniture: revayat_core::Furniture {
                 header: Some("Letters".into()),
                 ..Default::default()
@@ -668,6 +672,10 @@ fn a_running_head_has_one_translation_owner_across_shards() -> TestResult {
         revayat_core::DocumentSection {
             index: 1,
             end: 3,
+            page_numbering: Some(revayat_core::PageNumbering {
+                format: revayat_core::PageNumberFormat::Decimal,
+                start: Some(1),
+            }),
             furniture: revayat_core::Furniture {
                 footer: Some("Read on".into()),
                 footer_page: true,
@@ -686,6 +694,16 @@ fn a_running_head_has_one_translation_owner_across_shards() -> TestResult {
         let dir = work.join(shard.work_dir);
         let snapshot = load_book(dir.join("book.json"))?;
         assert_eq!(snapshot.sections[0].end, 1);
+        let numbering = snapshot.sections[0].page_numbering.unwrap();
+        match snapshot.chapters[0].id.as_str() {
+            "ch1" => assert_eq!(numbering.start, Some(5)),
+            "ch2" => {
+                assert_eq!(numbering.format, revayat_core::PageNumberFormat::LowerRoman);
+                assert_eq!(numbering.start, None);
+            }
+            "ch3" => assert_eq!(numbering.start, Some(1)),
+            other => panic!("unexpected shard chapter {other}"),
+        }
         let chunks = dir.join("chunks");
         let manifest = chunk::build_worksheets(&snapshot, &chunks, ChunkBudget::default())?;
         for sheet in &manifest.sheets {
@@ -713,5 +731,7 @@ fn a_running_head_has_one_translation_owner_across_shards() -> TestResult {
         Some("تصویر کتاب و نامه")
     );
     assert!(merged.sections[1].furniture.footer_page);
+    assert_eq!(merged.sections[0].page_numbering, source.sections[0].page_numbering);
+    assert_eq!(merged.sections[1].page_numbering, source.sections[1].page_numbering);
     Ok(())
 }
