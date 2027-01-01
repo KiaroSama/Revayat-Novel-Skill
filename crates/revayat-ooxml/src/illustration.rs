@@ -415,11 +415,9 @@ mod tests {
         Ok(output.into_inner())
     }
 
-    #[test]
-    fn illustration_profile_qa_refuses_a_stripped_stamp() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let tmp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
-        let work = tmp.path();
+    fn write_approved_fixture(
+        work: &Path,
+    ) -> Result<(BookDocument, IllustrationProfile), Box<dyn std::error::Error>> {
         let source = png_bytes(RgbaImage::from_pixel(2, 1, Rgba([90, 40, 30, 230])).into())?;
         let mut edited = RgbaImage::from_pixel(2, 1, Rgba([90, 40, 30, 230]));
         edited.put_pixel(1, 0, Rgba([15, 30, 60, 230]));
@@ -475,6 +473,16 @@ mod tests {
             ..Default::default()
         }
         .build_with_profiles(&book, &docx, None, Some(&profile), |_| Ok(()))?;
+        Ok((book, profile))
+    }
+
+    #[test]
+    fn illustration_profile_qa_refuses_a_stripped_stamp() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let tmp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+        let work = tmp.path();
+        let (book, profile) = write_approved_fixture(work)?;
+        let docx = work.join("approved.docx");
         let valid = crate::check_docx_with_profiles(&docx, Some(&book), None, Some(&profile))?;
         assert!(valid.summary(None).ok);
         let stripped = work.join("stripped.docx");
@@ -510,6 +518,72 @@ mod tests {
                 .iter()
                 .any(|finding| finding.code == "illustration-profile-stamp")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn illustration_profile_qa_requires_rectangular_full_picture_fill()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+        let work = tmp.path();
+        let (book, profile) = write_approved_fixture(work)?;
+        let approved = work.join("approved.docx");
+        let valid =
+            crate::check_docx_with_profiles(&approved, Some(&book), None, Some(&profile))?;
+        assert!(valid.summary(None).ok);
+        for (file, before, after, accepted) in [
+            (
+                "zero-offset.docx",
+                "<a:fillRect/>",
+                r#"<a:fillRect l="0" t="0%"/>"#,
+                true,
+            ),
+            (
+                "inset.docx",
+                "<a:fillRect/>",
+                r#"<a:fillRect r="25000"/>"#,
+                false,
+            ),
+            (
+                "outset.docx",
+                "<a:fillRect/>",
+                r#"<a:fillRect l="-10000"/>"#,
+                false,
+            ),
+            ("ellipse.docx", r#"prst="rect""#, r#"prst="ellipse""#, false),
+            (
+                "tiled.docx",
+                "<a:stretch><a:fillRect/></a:stretch>",
+                "<a:tile/>",
+                false,
+            ),
+        ] {
+            let changed = work.join(file);
+            let mut package = crate::Package::open(&approved)?;
+            let mut output = zip::ZipWriter::new(File::create(&changed)?);
+            for part in package.names().map(str::to_owned).collect::<Vec<_>>() {
+                let data = if part == "word/document.xml" {
+                    let xml = package.xml(&part)?;
+                    assert_eq!(xml.matches(before).count(), 1, "{file}");
+                    xml.replacen(before, after, 1).into_bytes()
+                } else {
+                    package.read(&part)?
+                };
+                crate::opc::write_part(&mut output, &part, data)?;
+            }
+            output.finish()?;
+            let result =
+                crate::check_docx_with_profiles(&changed, Some(&book), None, Some(&profile))?;
+            assert_eq!(result.summary(None).ok, accepted, "{file}");
+            assert_eq!(
+                result
+                    .findings
+                    .iter()
+                    .any(|finding| finding.code == "image-integrity"),
+                !accepted,
+                "{file}"
+            );
+        }
         Ok(())
     }
 

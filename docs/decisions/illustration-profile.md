@@ -50,6 +50,11 @@ own identities. Existing editions continue to use the source artwork. The
 package records the exact profile digest and checks it against the independent
 approval file supplied by the work directory.
 
+The package check also requires approved illustrations to use the full
+rectangular picture fill. A changed shape, tiled fill or nonzero fill-rectangle
+offset is refused even when the image bytes and outer drawing dimensions still
+match. These checks supplement rather than replace visual render review.
+
 The human render review covers every selected placement and the exact Word,
 PDF and page rasters. Its lettering, surrounding art, geometry, description
 and clipping checks are separate from the pixel and package tests. A named
