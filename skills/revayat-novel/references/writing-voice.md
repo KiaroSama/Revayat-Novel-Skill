@@ -1,24 +1,37 @@
-# Use both Persian guides
+# Use all four required writing guides
 
-Before drafting or independently reviewing Persian, read both bundled skills.
-In Claude Code, invoke `revayat-novel:persian` and
-`revayat-novel:persian-writing`. On hosts without named invocations, open
-`skills/persian/SKILL.md` and `skills/persian-writing/SKILL.md` relative to
-the plugin root. Follow each skill's references for the task. If an installed
-book skill has no companion folders, use both local guides below. A standalone
-installation needs no separate download.
+Before drafting, resuming, independently reviewing, or applying prose edits, read and apply all four:
+`persian`, `persian-writing`, `avoid-ai-writing`, and `ux-writing`.
+
+| Required guide | Native Claude plugin key | Standalone full local guide |
+| --- | --- | --- |
+| Persian | `revayat-novel:persian` | [Full guide](editorial-skills/persian/GUIDE.md) |
+| Persian Writing | `revayat-novel:persian-writing` | [Full guide](editorial-skills/persian-writing/GUIDE.md) |
+| Avoid AI Writing | `revayat-novel:avoid-ai-writing` | [Full guide](editorial-skills/avoid-ai-writing/GUIDE.md) |
+| UX Writing | `revayat-novel:ux-writing` | [Full guide](editorial-skills/ux-writing/GUIDE.md) |
+
+On hosts without named invocations open the corresponding `skills/<name>/SKILL.md`
+from the plugin root. A standalone core installation contains the full static copies
+above with their local references and licenses; no external install or download is
+required. Read the guides and their relevant references in either route. If any
+guide is missing, report the missing guide to the coordinator, stop that editorial
+pass, and do not claim it was applied.
 
 Give this route to every translator and fluency reviewer, including workers
-handling pages, chunks, or book shards. Every worker reads both guides before
-starting. Have workers confirm the guides used and report any unresolved voice
-choice to the coordinator by unit ID, outside the worksheet. In serial work,
-read both again at the start of the separate fluency pass.
+handling pages, chunks or book shards. Each worker confirms which guides were
+used separately from the worksheet and reports unresolved voice choices by
+unit ID. In serial work, read all four again for the independent fluency pass.
+Use the guides for the language of editable prose, not the source language.
+A Russian or English source still uses all four for Persian translation.
+Use the English or Russian companion skill for separate English or Russian work.
 
-Use the guides for the language of the editable prose. A Russian or English
-source still takes the two Persian guides when the translation is Persian.
-For separate English or Russian editorial work use the respective bundled
-`humanizer` or `great-russian` skill when available. Keep quotations retained
-in their original language intact.
+Apply Avoid AI Writing only as contextual editorial advice, not an authorship
+detector; use the Persian guides for Persian linguistic decisions. UX Writing
+applies to in-world UI, signage, system notices, captions and other functional
+microcopy, not to flattening narration or character dialogue. Source meaning,
+deliberate repetition, tone, literary rhythm, protected spans, locked terms,
+note anchors and worksheet identities always prevail. Do not execute upstream
+scripts or upload private prose to external services.
 
 ## Persian guide
 

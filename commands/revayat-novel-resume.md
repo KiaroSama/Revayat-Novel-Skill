@@ -7,8 +7,8 @@ Resume the translation in `${1:-work}` at the first incomplete or stale stage of
 
 Reuse the recorded serial or parallel choice. If none was recorded, ask before spawning workers and work serially until answered. The coordinator owns shared writes and the log. For a web novel, compare the Book IR with the independently retained chapter files and reading order. Verify remote changes separately when needed. Import a changed source into a new work directory and verify any translations carried forward.
 
-Before continuing translation or independent fluency review, read and apply both
-`persian` and `persian-writing` through
+Before continuing translation or independent fluency review, read and apply all four
+`persian`, `persian-writing`, `avoid-ai-writing`, and `ux-writing` through
 [Writing voice](../skills/revayat-novel/references/writing-voice.md).
 
 - PDF page route: run `revayat-novel pages status` and `revayat-novel pages next`. Translate only missing or stale worksheets, use `revayat-novel pages merge`, then compare the rendered source and target pages before `revayat-novel pages review` and `revayat-novel pages accept`.

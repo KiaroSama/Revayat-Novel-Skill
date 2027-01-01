@@ -4,7 +4,8 @@ Read [AGENTS.md](AGENTS.md) for repository rules. Read
 [CONTEXT.md](CONTEXT.md) for domain terms.
 
 - Translate a book: start at `skills/revayat-novel/SKILL.md` and follow its
-  six-stage workflow. Activate by `name: revayat-novel`. In Claude Code,
+  six-stage workflow. Read all four required writing guides (`persian`,
+  `persian-writing`, `avoid-ai-writing`, `ux-writing`) before drafting or review. Activate by `name: revayat-novel`. In Claude Code,
   `{SKILL_DIR}` resolves to `${CLAUDE_PLUGIN_ROOT}/skills/revayat-novel`.
 - Run the Rust `1.100.1` workspace in `crates/` through the staged
   `bin/revayat-novel.exe` on Windows or `bin/revayat-novel` on Linux.

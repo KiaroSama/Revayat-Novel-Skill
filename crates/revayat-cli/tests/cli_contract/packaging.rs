@@ -10,7 +10,20 @@ const MARKETPLACES: [&str; 4] = [
     ".agents/plugins/marketplace.json",
     ".cursor-plugin/marketplace.json",
 ];
-const GUIDES: [&str; 4] = ["persian", "persian-writing", "humanizer", "great-russian"];
+const GUIDES: [&str; 6] = [
+    "persian",
+    "persian-writing",
+    "avoid-ai-writing",
+    "ux-writing",
+    "humanizer",
+    "great-russian",
+];
+const REQUIRED: [&str; 4] = [
+    "persian",
+    "persian-writing",
+    "avoid-ai-writing",
+    "ux-writing",
+];
 const HEADINGS: [&str; 2] = ["## Persian guide", "## Persian Writing guide"];
 
 fn marketplace_matches(doc: &Value, path: &str, version: &str) -> bool {
@@ -128,6 +141,24 @@ fn guide_counting_control() -> Result<(), Box<dyn Error>> {
     let installed =
         fs::read_to_string(installation.destinations[0].join("references/writing-voice.md"))?;
     assert!(guides_match(&inventory, &installed));
+    for guide in REQUIRED {
+        let local = format!("references/editorial-skills/{guide}/GUIDE.md");
+        let native = fs::read_to_string(root.join(format!("skills/{guide}/SKILL.md")))?;
+        assert_eq!(
+            fs::read_to_string(installation.destinations[0].join(local))?,
+            native.replace(
+                "../revayat-novel/references/writing-voice.md",
+                "../../writing-voice.md",
+            ),
+            "{guide}"
+        );
+        assert!(installed.contains(&format!("revayat-novel:{guide}")));
+        assert!(
+            installation.destinations[0]
+                .join(format!("references/editorial-skills/{guide}/LICENSE"))
+                .is_file()
+        );
+    }
     assert!(guides_match(
         &inventory.replace("# Bundled skills", "# Skill inventory"),
         &installed

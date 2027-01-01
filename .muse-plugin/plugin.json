@@ -11,6 +11,10 @@
   "capabilities": {
     "skills": [
       {
+        "id": "avoid-ai-writing",
+        "path": "skills/avoid-ai-writing/SKILL.md"
+      },
+      {
         "id": "great-russian",
         "path": "skills/great-russian/SKILL.md"
       },
@@ -29,6 +33,10 @@
       {
         "id": "revayat-novel",
         "path": "skills/revayat-novel/SKILL.md"
+      },
+      {
+        "id": "ux-writing",
+        "path": "skills/ux-writing/SKILL.md"
       }
     ],
     "commands": [],

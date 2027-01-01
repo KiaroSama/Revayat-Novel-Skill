@@ -28,5 +28,14 @@
     "pdf",
     "book",
     "typography"
+  ],
+  "skills": [
+    "./skills/avoid-ai-writing",
+    "./skills/great-russian",
+    "./skills/humanizer",
+    "./skills/persian",
+    "./skills/persian-writing",
+    "./skills/revayat-novel",
+    "./skills/ux-writing"
   ]
 }

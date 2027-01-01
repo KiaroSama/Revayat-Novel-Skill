@@ -1,5 +1,14 @@
 {
   "name": "revayat-novel",
   "version": "3.7.0",
-  "description": "Translate books into Persian with a six-stage multi-agent workflow. A pure-Rust native binary builds Word files with the bundled Vazirmatn font."
+  "description": "Translate books into Persian with a six-stage multi-agent workflow. A pure-Rust native binary builds Word files with the bundled Vazirmatn font.",
+  "skills": [
+    "./skills/avoid-ai-writing",
+    "./skills/great-russian",
+    "./skills/humanizer",
+    "./skills/persian",
+    "./skills/persian-writing",
+    "./skills/revayat-novel",
+    "./skills/ux-writing"
+  ]
 }
