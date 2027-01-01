@@ -595,6 +595,21 @@ impl Intake<'_> {
                     c.tag_name().name()
                 )));
             }
+            if c.has_tag_name((W, "br")) {
+                match c.attribute((W, "type")) {
+                    None | Some("textWrapping" | "page") => {}
+                    Some("column") => {
+                        return Err(OoxmlError::Unsupported(
+                            "column break in Word paragraph: native column-break preservation is not supported".into(),
+                        ));
+                    }
+                    Some(_) => {
+                        return Err(OoxmlError::Unsupported(
+                            "unknown Word paragraph break type".into(),
+                        ));
+                    }
+                }
+            }
             match c.tag_name().name() {
                 "t" | "tab" | "cr" | "br" if c.attribute((W, "type")) != Some("page") => {
                     let text = match c.tag_name().name() {

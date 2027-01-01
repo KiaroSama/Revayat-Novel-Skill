@@ -18,6 +18,11 @@ supported. The OOXML writer represents retained hard breaks as native `w:br`
 events, including inside cells. Word can lay out a cell-scoped break differently
 from a body break; emitted OOXML does not guarantee identical pagination across
 viewers. The default `chapter` policy and soft-break behavior are unchanged.
+The native paragraph run reader accepts omitted or `textWrapping` break types
+as line breaks and `page` as a hard page break. An explicit `column` break or
+unknown break type is refused rather than silently moved to the wrong column.
+Preserving native column breaks requires a separate structural IR, writer and
+publication QA capability; this refusal is not column-break support.
 
 ## Authored structure without prose
 
