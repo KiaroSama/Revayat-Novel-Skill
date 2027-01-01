@@ -147,7 +147,12 @@ impl<'a> Renderer<'a> {
                         false,
                     );
                     self.drawing_id += 1;
-                    out.push_str(&paragraph(
+                    let properties = if caption.is_empty() {
+                        ""
+                    } else {
+                        "<w:keepNext/>"
+                    };
+                    out.push_str(&styled_paragraph(
                         &self.bookmarked(
                             id,
                             &drawing(
@@ -159,6 +164,8 @@ impl<'a> Renderer<'a> {
                             ),
                         ),
                         None,
+                        properties,
+                        "start",
                     ));
                     if !caption.is_empty() {
                         out.push_str(&self.aligned(

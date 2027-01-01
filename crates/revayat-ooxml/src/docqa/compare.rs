@@ -32,6 +32,7 @@ pub(super) fn compare_text_blocks<'a>(
         text: String,
         style: Option<String>,
         caption: Option<String>,
+        keep_next: bool,
         layout_breaks: Vec<&'a str>,
         numbering: Option<ListStyle>,
         runs: RunEvidence,
@@ -113,6 +114,7 @@ pub(super) fn compare_text_blocks<'a>(
                 .and_then(ListStyle::from_style)
                 .filter(|list| list.label != ListLabel::Continuation),
             style,
+            keep_next: caption.is_some(),
             caption,
             runs,
             alignment: profile.zip(role).map(|(profile, role)| {
@@ -201,6 +203,7 @@ pub(super) fn compare_text_blocks<'a>(
                     text: "\n".into(),
                     style: None,
                     caption: None,
+                    keep_next: false,
                     layout_breaks: vec!["page"],
                     numbering,
                     runs: RunEvidence::default(),
@@ -220,6 +223,9 @@ pub(super) fn compare_text_blocks<'a>(
                 text: text_of(p),
                 style: paragraph_style(p).map(str::to_owned),
                 caption: caption.map(text_of),
+                keep_next: single_child(p, "pPr")
+                    .and_then(|properties| single_child(properties, "keepNext"))
+                    .is_some_and(on),
                 numbering,
                 runs,
                 alignment: context
@@ -257,6 +263,14 @@ pub(super) fn compare_text_blocks<'a>(
     for (expected, actual) in expected.iter().zip(&actual) {
         if !expected.text_matches(actual) {
             continue;
+        }
+        if expected.keep_next && !actual.keep_next {
+            problem(
+                report,
+                "publication-caption-flow",
+                &expected.anchor,
+                "captioned image requires an enabled direct keepNext paragraph property",
+            );
         }
         if expected.runs.emphasis != actual.runs.emphasis {
             problem(
