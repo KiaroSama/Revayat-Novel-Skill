@@ -4,6 +4,7 @@ use revayat_persian::glossary::{load, make_entry};
 
 fn mention(id: &str) -> Block {
     Block::Paragraph {
+        page_break_before: None,
         id: id.into(),
         runs: vec![TextRun {
             text: "Ali.".into(),
@@ -40,6 +41,7 @@ fn glossary_count_case() -> TestResult {
     let mut book = load_book(&path)?;
     book.chapters[0].blocks = vec![
         Block::Paragraph {
+            page_break_before: None,
             id: "b1".into(),
             runs: vec![TextRun {
                 text: "Ali.".into(),

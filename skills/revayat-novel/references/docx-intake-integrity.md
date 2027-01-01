@@ -19,6 +19,15 @@ events, including inside cells. Word can lay out a cell-scoped break differently
 from a body break; emitted OOXML does not guarantee identical pagination across
 viewers. The default `chapter` policy and soft-break behavior are unchanged.
 
+For ordinary text paragraphs and headings, preserve a directly authored
+`w:pageBreakBefore` as optional Book IR `page_break_before`. Explicit true and
+false remain distinct from omission; this does not resolve inherited style
+pagination. Publish the direct paragraph property rather than invent a page-break
+run, and compare it with the approved IR even without a font profile. A direct
+property on an image, split structural paragraph, generated caption, empty
+merged continuation, or header/footer that cannot represent it is an explicit
+unsupported-layout refusal.
+
 ## Authored structure without prose
 
 A `Block::Table` sits among the chapter's ordered blocks, or within the

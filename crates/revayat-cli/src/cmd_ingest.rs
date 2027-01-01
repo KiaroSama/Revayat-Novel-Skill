@@ -550,6 +550,7 @@ fn read_plain_text(path: &std::path::Path) -> Result<BookDocument> {
             continue;
         }
         blocks.push(Block::Paragraph {
+            page_break_before: None,
             id: format!("p{:04}", idx + 1),
             runs: vec![TextRun {
                 text: trimmed.to_string(),

@@ -53,7 +53,10 @@ impl Intake<'_> {
                             })?;
                         if blocks
                             .iter()
-                            .any(|b| !matches!(b,Block::Paragraph{runs,..} if runs.is_empty()))
+                            .any(|b| {
+                                !matches!(b, Block::Paragraph { runs, .. }
+                                    if runs.is_empty() && b.page_break_before().is_none())
+                            })
                         {
                             return Err(OoxmlError::Unsupported(
                                 "authored content in a merged continuation cell".into(),

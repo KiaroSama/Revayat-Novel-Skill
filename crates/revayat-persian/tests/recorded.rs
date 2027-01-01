@@ -225,6 +225,7 @@ fn fixture_coverage_control() -> Result<(), Box<dyn std::error::Error>> {
         id: "c1".into(),
         title: "خانه".into(),
         blocks: vec![Block::Paragraph {
+            page_break_before: None,
             id: "b1".into(),
             style: None,
             align: None,

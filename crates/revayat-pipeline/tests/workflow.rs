@@ -51,6 +51,7 @@ fn source() -> BookDocument {
                 }],
             }),
             blocks: vec![Block::Paragraph {
+                page_break_before: None,
                 id: format!("b{index}"),
                 style: None,
                 align: None,
@@ -151,6 +152,7 @@ fn strict_merge_preserves_source_notes_and_rejects_duplicate_local_anchors()
         origin_chapter: Some("ch1".into()),
         anchor_block: Some("b1".into()),
         blocks: vec![Block::Paragraph {
+            page_break_before: None,
             id: "source-note".into(),
             runs: vec![TextRun {
                 text: "Source note".into(),

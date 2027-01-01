@@ -10,6 +10,8 @@ use zip::{ZipWriter, write::SimpleFileOptions};
 
 #[path = "roundtrip/chapter_titles.rs"]
 mod chapter_titles;
+#[path = "roundtrip/direct_page_breaks.rs"]
+mod direct_page_breaks;
 #[path = "roundtrip/image_reuse.rs"]
 mod image_reuse;
 
@@ -22,6 +24,7 @@ fn run(text: &str) -> TextRun {
 
 fn paragraph(id: &str, runs: Vec<TextRun>) -> Block {
     Block::Paragraph {
+        page_break_before: None,
         id: id.into(),
         runs,
         style: None,
@@ -52,6 +55,7 @@ fn fixture(assets: &Path) -> Result<(BookDocument, Vec<u8>), Box<dyn std::error:
         provenance: None,
         blocks: vec![
             Block::Heading {
+                page_break_before: None,
                 id: "head".into(),
                 level: 1,
                 runs: vec![run("فصل")],
@@ -284,6 +288,7 @@ fn word_breaks_control() -> Result<(), Box<dyn std::error::Error>> {
         let report = check_docx(&soft, Some(&book))?;
         assert!(report.summary(None).ok, "{replacement}: {report:?}");
     }
+    direct_page_breaks::check()?;
     Ok(())
 }
 
@@ -574,6 +579,7 @@ fn docx_publishes_nested_list_labels_as_native_numbering() -> Result<(), Box<dyn
     ];
     for (index, label) in labels.iter().enumerate() {
         book.chapters[0].blocks.push(Block::Paragraph {
+            page_break_before: None,
             id: format!("list-{index}"),
             runs: vec![run("متن")],
             style: Some(label.paragraph_style()),

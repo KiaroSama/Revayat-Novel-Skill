@@ -5,6 +5,7 @@ use revayat_pipeline::PipelineError;
 fn mixed_book() -> BookDocument {
     let mut book = source();
     book.chapters[0].blocks.push(Block::Heading {
+        page_break_before: None,
         id: "late-heading".into(),
         level: 2,
         runs: vec![TextRun {
@@ -16,6 +17,7 @@ fn mixed_book() -> BookDocument {
         return book;
     };
     let cell = Block::Paragraph {
+        page_break_before: None,
         id: "nested-cell".into(),
         runs: runs.clone(),
         style: None,

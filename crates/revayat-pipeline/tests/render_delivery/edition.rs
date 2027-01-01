@@ -68,6 +68,7 @@ fn approved_word(
     if visible_heading {
         chapter.title = "The first letter".into();
         chapter.blocks.push(revayat_core::Block::Heading {
+            page_break_before: None,
             id: "heading".into(),
             level: 1,
             runs: vec![revayat_core::TextRun {
@@ -195,6 +196,7 @@ fn edition_proof_authored_navigation_requires_local_contents_link() -> TestResul
             ..Default::default()
         }),
         blocks: vec![revayat_core::Block::Paragraph {
+            page_break_before: None,
             id: "body".into(),
             runs: vec![revayat_core::TextRun {
                 text: "A letter arrived.".into(),

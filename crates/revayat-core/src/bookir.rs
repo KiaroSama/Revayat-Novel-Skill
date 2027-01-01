@@ -68,11 +68,15 @@ pub enum Block {
         align: Option<String>,
         #[serde(default)]
         rtl: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        page_break_before: Option<bool>,
     },
     Heading {
         id: String,
         level: u8,
         runs: Vec<TextRun>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        page_break_before: Option<bool>,
     },
     Table {
         id: String,
@@ -103,6 +107,19 @@ impl Block {
             | Self::Image { id, .. }
             | Self::PageBreak { id }
             | Self::SceneBreak { id } => id,
+        }
+    }
+
+    /// Directly authored paragraph pagination, distinct from an explicit break run.
+    pub fn page_break_before(&self) -> Option<bool> {
+        match self {
+            Self::Paragraph {
+                page_break_before, ..
+            }
+            | Self::Heading {
+                page_break_before, ..
+            } => *page_break_before,
+            _ => None,
         }
     }
 

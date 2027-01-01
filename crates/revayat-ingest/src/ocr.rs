@@ -531,6 +531,7 @@ fn mineru_book(
             blocks.push(
                 if let Some(level) = item.text_level.filter(|&n| (1..=9).contains(&n)) {
                     Block::Heading {
+                        page_break_before: None,
                         id: id.clone(),
                         level,
                         runs,

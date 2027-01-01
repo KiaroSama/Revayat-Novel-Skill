@@ -86,6 +86,20 @@ fn table_ownership_case() -> Result<(), Box<dyn std::error::Error>> {
             "expected a table-structure finding for {new}: {report:?}"
         );
     }
+    rewrite_part(&good, &changed, "word/document.xml", |xml| {
+        let old = r#"<w:vMerge w:val="continue"/></w:tcPr><w:p/>"#;
+        assert!(xml.contains(old));
+        xml.replace(
+            old,
+            r#"<w:vMerge w:val="continue"/></w:tcPr><w:p><w:pPr><w:pageBreakBefore/></w:pPr></w:p>"#,
+        )
+    })?;
+    assert!(
+        read_docx(&changed, &temp.path().join("discarded-pagination"))
+            .unwrap_err()
+            .to_string()
+            .contains("merged continuation cell")
+    );
     Ok(())
 }
 

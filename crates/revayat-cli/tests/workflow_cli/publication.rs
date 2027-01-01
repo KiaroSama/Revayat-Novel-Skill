@@ -106,6 +106,7 @@ fn speech_book() -> TestResult<Workspace> {
     let path = w.path("work/book.json");
     let mut book = load_book(&path)?;
     let paragraph = |id: &str, text: &str, italic, verbatim| Block::Paragraph {
+        page_break_before: None,
         id: id.into(),
         style: None,
         align: None,

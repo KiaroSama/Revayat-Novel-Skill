@@ -33,6 +33,7 @@ fn inspect_title(
         blocks.insert(
             0,
             Block::Heading {
+                page_break_before: None,
                 id: "opening".into(),
                 level: 1,
                 runs: vec![run(title)],

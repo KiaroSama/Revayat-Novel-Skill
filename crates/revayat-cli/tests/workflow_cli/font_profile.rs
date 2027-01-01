@@ -25,6 +25,7 @@ fn profile_book(w: &Workspace) -> TestResult<BookDocument> {
         "fa",
     );
     let body = |id: &str, text: &str, italic: bool, hyperlink: Option<&str>| Block::Paragraph {
+        page_break_before: None,
         id: id.into(),
         rtl: true,
         style: None,
@@ -42,6 +43,7 @@ fn profile_book(w: &Workspace) -> TestResult<BookDocument> {
         title: "فصل".into(),
         blocks: vec![
             Block::Heading {
+                page_break_before: None,
                 id: "opening".into(),
                 level: 1,
                 runs: vec![TextRun {

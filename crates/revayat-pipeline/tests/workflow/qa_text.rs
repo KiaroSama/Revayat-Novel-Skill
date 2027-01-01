@@ -2,6 +2,7 @@ use super::*;
 
 fn paragraph(id: &str, contents: &str, verbatim: bool) -> Block {
     Block::Paragraph {
+        page_break_before: None,
         id: id.into(),
         style: None,
         align: None,

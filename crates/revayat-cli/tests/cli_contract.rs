@@ -286,6 +286,7 @@ fn qa_book() -> BookDocument {
             title: "فصل اول".into(),
             blocks: vec![
                 Block::Heading {
+                    page_break_before: None,
                     id: "h1".into(),
                     level: 1,
                     runs: vec![TextRun {
@@ -294,6 +295,7 @@ fn qa_book() -> BookDocument {
                     }],
                 },
                 Block::Paragraph {
+                    page_break_before: None,
                     id: "p1".into(),
                     runs: vec![TextRun {
                         text: "این یک متن آزمایشی با فونت وزیرمتن است.".into(),

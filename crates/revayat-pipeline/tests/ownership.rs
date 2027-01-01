@@ -24,6 +24,7 @@ mod merge_index;
 
 fn paragraph(id: &str, runs: Vec<TextRun>) -> Block {
     Block::Paragraph {
+        page_break_before: None,
         id: id.into(),
         runs,
         style: None,

@@ -186,6 +186,7 @@ pub(crate) fn plain_run(text: impl Into<String>) -> TextRun {
 pub(crate) fn paragraph(id: String, runs: Vec<TextRun>) -> Block {
     let rtl = runs.iter().any(|r| revayat_core::has_persian(&r.text));
     Block::Paragraph {
+        page_break_before: None,
         id,
         runs,
         style: None,

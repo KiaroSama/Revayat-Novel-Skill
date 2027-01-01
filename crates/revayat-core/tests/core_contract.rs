@@ -9,6 +9,7 @@ fn document(text: String) -> BookDocument {
         id: "chapter-1".into(),
         title: "Chapter".into(),
         blocks: vec![Block::Paragraph {
+            page_break_before: None,
             id: "p1".into(),
             runs: vec![TextRun {
                 text,

@@ -33,6 +33,7 @@ fn source() -> BookDocument {
             index,
             title: title.into(),
             blocks: vec![Block::Paragraph {
+                page_break_before: None,
                 id: format!("b{index}"),
                 runs: vec![TextRun {
                     text: content.into(),

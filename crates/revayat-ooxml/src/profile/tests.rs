@@ -20,6 +20,7 @@ fn font_profile_qa_rejects_an_emitted_face_or_alignment_change()
         id: "chapter".into(),
         index: 1,
         blocks: vec![Block::Heading {
+            page_break_before: None,
             id: "opening".into(),
             level: 1,
             runs: vec![TextRun {

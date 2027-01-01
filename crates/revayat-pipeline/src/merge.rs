@@ -235,6 +235,7 @@ fn adopt_notes(
             origin: FootnoteOrigin::Translator,
             placement: revayat_core::NotePlacement::Footnote,
             blocks: vec![Block::Paragraph {
+                page_break_before: None,
                 id: format!("{id}-translation"),
                 runs,
                 style: None,
@@ -606,6 +607,7 @@ mod ownership_index_tests {
                 index: 1,
                 blocks: (0..4)
                     .map(|index| Block::Heading {
+                        page_break_before: None,
                         id: format!("text{index}"),
                         level: 1,
                         runs: vec![TextRun {
