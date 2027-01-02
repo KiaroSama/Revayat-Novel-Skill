@@ -6,7 +6,7 @@ use roxmltree::Node;
 
 use crate::{
     OoxmlError,
-    opc::{A, Package, R, Relationship, W, WP, child, drawing_nodes},
+    opc::{A, PIC, Package, R, Relationship, W, WP, child, drawing_nodes},
 };
 
 #[cfg(test)]
@@ -116,6 +116,38 @@ fn read_media(
     Ok((metadata, bytes))
 }
 
+/// Localized artwork is approved as a full rectangular image, not as a fill
+/// inset into its drawing box, a tiled surface, or a shaped/clipped picture.
+fn full_rectangular_fill(node: Node<'_, '_>) -> bool {
+    let Some(picture) = node
+        .descendants()
+        .find(|part| part.has_tag_name((PIC, "pic")))
+    else {
+        return false;
+    };
+    let Some(shape) = child(picture, PIC, "spPr") else {
+        return false;
+    };
+    let Some(fill) = child(picture, PIC, "blipFill") else {
+        return false;
+    };
+    if child(shape, A, "prstGeom").and_then(|part| part.attribute("prst")) != Some("rect")
+        || child(shape, A, "custGeom").is_some()
+        || child(fill, A, "tile").is_some()
+    {
+        return false;
+    }
+    child(fill, A, "stretch")
+        .and_then(|stretch| child(stretch, A, "fillRect"))
+        .is_some_and(|rectangle| {
+            ["l", "t", "r", "b"].into_iter().all(|side| {
+                rectangle.attribute(side).is_none_or(|value| {
+                    value.strip_suffix('%').unwrap_or(value).parse::<i32>() == Ok(0)
+                })
+            })
+        })
+}
+
 fn resolve_media<Bytes>(
     rels: &BTreeMap<String, Relationship>,
     n: Node<'_, '_>,
@@ -132,6 +164,7 @@ fn resolve_media<Bytes>(
                 })?;
             let (metadata, bytes) = read(&rel.target)?;
             let inline_geometry = node.has_tag_name((WP, "inline"))
+                && full_rectangular_fill(node)
                 && node
                     .descendants()
                     .find(|part| part.has_tag_name((A, "xfrm")))

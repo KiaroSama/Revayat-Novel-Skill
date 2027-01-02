@@ -14,7 +14,7 @@ use crate::OoxmlError;
 pub(crate) const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 pub(crate) const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 pub(crate) const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
-const PIC: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
+pub(crate) const PIC: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
 pub(crate) const WP: &str =
     "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
 pub(crate) const CT: &str = "http://schemas.openxmlformats.org/package/2006/content-types";
