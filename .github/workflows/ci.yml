@@ -254,7 +254,7 @@ jobs:
               (.[0] | .source == $source and (if $versioned then .version == $version else has("version") | not end))
             ' "$marketplace" >/dev/null
           done
-          skills=(great-russian humanizer persian persian-writing revayat-novel)
+          skills=(avoid-ai-writing great-russian humanizer persian persian-writing revayat-novel ux-writing)
           for guidance in README.md CONTEXT.md AGENTS.md; do
             grep -Fq '](skills/README.md)' "$guidance"
           done
@@ -275,6 +275,10 @@ jobs:
           for manifest in .claude-plugin/plugin.json .codex-plugin/plugin.json .cursor-plugin/plugin.json .copilot-plugin/plugin.json .kimi-plugin/plugin.json .hermes-plugin/plugin.yaml; do
             jq -e '.skills == "./skills/"' "$manifest" >/dev/null
           done
+          expected_paths=$(printf './skills/%s\n' "${skills[@]}" | jq -Rn '[inputs]')
+          for manifest in .antigravity-plugin/plugin.json .devin-plugin/plugin.json; do
+            jq -e --argjson expected "$expected_paths" '.skills == $expected' "$manifest" >/dev/null
+          done
           book=skills/revayat-novel
           voice=references/writing-voice.md
           grep -Fxq "## Dialogue and inner speech" "$book/$voice"
@@ -282,14 +286,31 @@ jobs:
           grep -Fxq "## Persian guide" "$book/$voice"
           grep -Fxq "## Persian Writing guide" "$book/$voice"
           grep -Fxq "$voice" crates/revayat-installer/payload.txt
-          grep -Fq "\`revayat-novel:persian\` and" "$book/$voice"
-          grep -Fq "\`revayat-novel:persian-writing\`" "$book/$voice"
+          required=(persian persian-writing avoid-ai-writing ux-writing)
+          for guide in "${required[@]}"; do
+            grep -Fq "\`revayat-novel:$guide\`" "$book/$voice"
+            test -s "$book/references/editorial-skills/$guide/GUIDE.md"
+            grep -Fxq "references/editorial-skills/$guide/GUIDE.md" "$payload"
+            while IFS= read -r -d '' file; do
+              member="${file#skills/$guide/}"
+              mirror="$book/references/editorial-skills/$guide/$member"
+              if [[ "$member" == SKILL.md ]]; then
+                mirror="$book/references/editorial-skills/$guide/GUIDE.md"
+                sed 's|../revayat-novel/references/writing-voice.md|../../writing-voice.md|g' "$file" | cmp - "$mirror"
+              else
+                cmp "$file" "$mirror"
+              fi
+              grep -Fxq "${mirror#"$book/"}" "$payload"
+            done < <(find "skills/$guide" -type f -print0)
+          done
           for route in "$book/SKILL.md" "$book/references/multi-agent-workflow.md"; do
             for stage in "Stage 1:" "Stage 3:"; do
               text=$(awk -v heading="## $stage" 'index($0, heading) == 1 { active = 1; next } /^## / { active = 0 } active' "$route")
               grep -Fq 'dialogue and direct inner speech' <<<"${text,,}"
-              grep -Fq 'read and apply both' <<<"${text,,}"
-              grep -Fq "\`persian\` and \`persian-writing\`" <<<"$text"
+              grep -Fq 'read and apply all four' <<<"${text,,}"
+              for guide in "${required[@]}"; do
+                grep -Fq "\`$guide\`" <<<"$text"
+              done
               grep -Fq 'writing-voice.md)' <<<"$text"
             done
           done

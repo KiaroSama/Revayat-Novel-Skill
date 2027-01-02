@@ -18,7 +18,7 @@
 [![Six-stage multi-agent workflow](https://img.shields.io/badge/Workflow-6--stage%20multi--agent-d97706?style=flat-square)](#six-stage-workflow)
 [![Repository size](https://img.shields.io/github/repo-size/KiaroSama/Revayat-Novel-Skill?style=flat-square&color=ca8a04)](#repository-layout)
 [![Pure Rust](https://img.shields.io/badge/Built%20with-Pure%20Rust-ea580c?style=flat-square)](#architecture)
-[![Five bundled skills](https://img.shields.io/badge/Skills-5%20bundled-65a30d?style=flat-square)](skills/README.md)
+[![Five bundled skills](https://img.shields.io/badge/Skills-7%20bundled-65a30d?style=flat-square)](skills/README.md)
 [![Support donations](https://img.shields.io/badge/Support-donations-d04a9a)](#donate)
 
 </div>
@@ -95,7 +95,7 @@ Copy-Item target/release/revayat-novel.exe bin
 /plugin install revayat-novel@revayat-novel-skill
 ```
 
-‏⁧برای شروع ترجمه از `/revayat-novel:translate-book`، برای ادامه از `/revayat-novel:revayat-novel-resume` و برای بررسی سند از `/revayat-novel:revayat-novel-qa` استفاده کنید. پیش از ترجمه و بازبینی مستقلِ نثر، هر دو راهنمای `persian` و `persian-writing` را بخوانید. نسخهٔ مستقل هم هر دو راهنما را دارد. فهرست کامل راهنماهای فارسی، انگلیسی و روسی در [صفحهٔ راهنماهای بسته](skills/README.md) آمده است.⁩
+‏⁧برای شروع ترجمه از `/revayat-novel:translate-book`، برای ادامه از `/revayat-novel:revayat-novel-resume` و برای بررسی سند از `/revayat-novel:revayat-novel-qa` استفاده کنید. پیش از ترجمه و بازبینی مستقلِ نثر، هر چهار راهنمای `persian`، `persian-writing`، `avoid-ai-writing` و `ux-writing` را بخوانید. نسخهٔ مستقل هم متن کامل هر چهار راهنما را دارد. فهرست کامل راهنماهای فارسی، انگلیسی و روسی در [صفحهٔ راهنماهای بسته](skills/README.md) آمده است.⁩
 
 <a id="vazirmatn-font"></a>
 

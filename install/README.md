@@ -22,14 +22,14 @@ After a rollback, a status check for one agent considers that agent’s files an
 
 Status checks read up to 1,000 installer receipts. The limit counts only receipt files. If the report gives `receipt-history-capacity`, its receipt count is a lower bound. List `receipt-*.json` in `.revayat-novel-installer` beneath the selected base directory to inventory the retained history. Keep the receipts and their backup directories for recovery.
 
-The standalone book skill includes both required [Persian
-guides](../skills/revayat-novel/references/writing-voice.md) in its own
-`references/writing-voice.md`. Plugin installs also expose the full
-`persian` and `persian-writing` skills.
+The standalone book skill includes all four required [writing
+guides](../skills/revayat-novel/references/writing-voice.md) through its own
+`references/editorial-skills/` full local static guides. Plugin installs also expose the full
+`persian`, `persian-writing`, `avoid-ai-writing`, and `ux-writing` skills.
 
 ## Recovery and safety guarantees
 
 - Every install acquires an OS-level lock (`fs2`) and writes a versioned install journal before touching destination files.
 - Re-running after an interrupted install recovers cleanly from the backup directory.
 - Git-tracked `AGENTS.md` files are never overwritten; the installer refuses rather than clobbering tracked workspace files.
-- [payload.txt](../crates/revayat-installer/payload.txt) lists the 26 skill files copied alongside the `revayat-novel` binary, including the writing guides and the bundled Vazirmatn v33.003 font pack.
+- [payload.txt](../crates/revayat-installer/payload.txt) lists the skill files copied alongside the `revayat-novel` binary, including the writing guides and the bundled Vazirmatn v33.003 font pack.

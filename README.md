@@ -16,7 +16,7 @@
 [![Six-stage multi-agent workflow](https://img.shields.io/badge/Workflow-6--stage%20multi--agent-d97706?style=flat-square)](#six-stage-workflow)
 [![Repository size](https://img.shields.io/github/repo-size/KiaroSama/Revayat-Novel-Skill?style=flat-square&color=ca8a04)](#repository-layout)
 [![Pure Rust](https://img.shields.io/badge/Built%20with-Pure%20Rust-ea580c?style=flat-square)](#architecture)
-[![Five bundled skills](https://img.shields.io/badge/Skills-5%20bundled-65a30d?style=flat-square)](skills/README.md)
+[![Seven bundled skills](https://img.shields.io/badge/Skills-7%20bundled-65a30d?style=flat-square)](skills/README.md)
 [![Support donations](https://img.shields.io/badge/Support-donations-d04a9a)](#donate)
 
 </div>
@@ -149,8 +149,8 @@ In Claude Code, add the marketplace and install the plugin:
 
 Use `/revayat-novel:translate-book` to start, `/revayat-novel:revayat-novel-resume`
 to resume, and `/revayat-novel:revayat-novel-qa` to check a candidate. Persian
-drafting and independent fluency review use both `persian` and `persian-writing`.
-The standalone book skill includes both local guides. See [Bundled
+drafting and independent fluency review use all four `persian`, `persian-writing`, `avoid-ai-writing`, and `ux-writing`.
+The standalone book skill includes all four full local guides. See [Bundled
 skills](skills/README.md) for the full Persian, English, and Russian inventory.
 
 ## Vazirmatn font
@@ -170,7 +170,7 @@ Use a separate work directory per book. The
 stage inputs, review roles, and sign-off criteria.
 
 1. **Initial translation:** Inspect the edition, then extract or import it. Read
-   both Persian guides before drafting. Write natural Persian that preserves
+   all four required writing guides before drafting. Write natural Persian that preserves
    the narrator's register and each speaker's voice. Look up names, titles, and
    specialist terms using live publisher, author, or field-specific sources.
    Record spelling decisions and source URLs in the glossary. Keep unpublished
@@ -179,7 +179,7 @@ stage inputs, review roles, and sign-off criteria.
    Keep source dimensions where defined, original image bytes and aspect ratios,
    real Word footnotes and a clickable table of contents.
 3. **Independent review:** Check source meaning and Persian fluency separately.
-   Read both Persian guides before the fluency pass.
+   Read all four required writing guides before the fluency pass.
    Send all findings to the coordinator before making edits. If a second reviewer
    is unavailable, disclose that the review was a separate pass by the same agent.
 4. **Apply edits:** Merge corrected replies, keep locked terminology and inline

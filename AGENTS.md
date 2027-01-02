@@ -28,7 +28,7 @@ The original plugin formats are Claude Code, Codex, Cursor, Antigravity, and Age
 Plugins. Keep all manifests at the same release version. Keep each YAML
 front matter field on one physical line in all bundled `SKILL.md` files.
 [skills/README.md](skills/README.md) owns writing-skill versions and licenses,
-including `humanizer` v5.0.2 and the Vazirmatn v33.003 asset pack.
+including `persian`, `persian-writing`, `avoid-ai-writing`, `ux-writing`, `humanizer` v5.0.2 and the Vazirmatn v33.003 asset pack.
 
 ## Rules that protect a book
 
@@ -49,7 +49,7 @@ including `humanizer` v5.0.2 and the Vazirmatn v33.003 asset pack.
   and rendered evidence to the delivered revision. A new build invalidates
   old render evidence. Report unknown or unavailable coverage; it cannot
   authorize final delivery.
-- Read both [Persian guides](skills/revayat-novel/references/writing-voice.md)
+- Read all four required [writing guides](skills/revayat-novel/references/writing-voice.md)
   before drafting or independently reviewing Persian book prose.
 - Ask before parallel work. Only the coordinator merges replies, changes the
   shared book, and writes the UTF-8 workflow log beside the Word file. Use

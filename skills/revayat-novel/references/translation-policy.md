@@ -1,7 +1,7 @@
 # Translation policy
 
 Give this to every translating worker along with the worksheet. Before drafting,
-each worker reads and applies both `persian` and `persian-writing` through
+each worker reads and applies all four `persian`, `persian-writing`, `avoid-ai-writing`, and `ux-writing` through
 [Writing voice](writing-voice.md).
 
 ## What the job is
