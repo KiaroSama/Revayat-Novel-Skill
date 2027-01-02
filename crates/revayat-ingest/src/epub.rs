@@ -6,8 +6,8 @@ use std::{
 };
 
 use revayat_core::{
-    AssetRecord, BookDocument, Chapter, ChapterProvenance, Footnote, SourceFormat, sha256_bytes,
-    sha256_file,
+    AssetRecord, Block, BookDocument, Chapter, ChapterProvenance, Footnote, SourceFormat,
+    sha256_bytes, sha256_file,
 };
 use roxmltree::Document;
 use scraper::Html;
@@ -146,6 +146,56 @@ struct ManifestItem<'a> {
     props: &'a str,
 }
 
+// EPUB 3 identifies the cover in the manifest; EPUB 2 used a legacy
+// metadata IDREF. Prefer the current declaration when both are supplied.
+fn declared_cover<'a, 'input>(
+    package: &Document<'_>,
+    manifest: &'a BTreeMap<&str, ManifestItem<'input>>,
+) -> Result<Option<&'a ManifestItem<'input>>, IngestError> {
+    let mut modern = manifest
+        .values()
+        .filter(|item| item.props.split_ascii_whitespace().any(|p| p == "cover-image"));
+    let cover = if let Some(item) = modern.next() {
+        if modern.next().is_some() {
+            return Err(invalid("EPUB", "multiple cover-image declarations"));
+        }
+        Some(item)
+    } else {
+        let mut legacy = package.descendants().filter(|&el| {
+            named(el, "meta")
+                && el.parent().is_some_and(|p| named(p, "metadata"))
+                && el.attribute("name") == Some("cover")
+        });
+        if let Some(meta) = legacy.next() {
+            if legacy.next().is_some() {
+                return Err(invalid("EPUB", "multiple legacy cover declarations"));
+            }
+            Some(
+                meta.attribute("content")
+                    .and_then(|id| manifest.get(id))
+                    .ok_or_else(|| invalid("EPUB", "cover refers to an unknown manifest item"))?,
+            )
+        } else {
+            None
+        }
+    };
+    if cover.is_some_and(|item| !item.media.starts_with("image/")) {
+        return Err(invalid("EPUB", "declared cover is not an image"));
+    }
+    Ok(cover)
+}
+
+fn has_image(blocks: &[Block], asset_id: &str) -> bool {
+    blocks.iter().any(|block| match block {
+        Block::Image { asset_id: id, .. } => id == asset_id,
+        Block::Table { rows, .. } => rows
+            .iter()
+            .flat_map(|row| &row.cells)
+            .any(|cell| has_image(&cell.blocks, asset_id)),
+        _ => false,
+    })
+}
+
 fn locator(base: &str, href: &str) -> Result<(String, String), IngestError> {
     let (path, fragment) = href.split_once('#').unwrap_or((href, ""));
     Ok((archive_path(base, path)?, uri_part(fragment)?))
@@ -257,6 +307,7 @@ pub fn read_epub(path: &Path, assets_dir: &Path) -> Result<BookDocument, IngestE
             return Err(invalid("EPUB", "duplicate manifest ID"));
         }
     }
+    let cover = declared_cover(&package, &manifest)?;
     let spine = package
         .descendants()
         .find(|&el| named(el, "spine"))
@@ -474,10 +525,44 @@ pub fn read_epub(path: &Path, assets_dir: &Path) -> Result<BookDocument, IngestE
             provenance: None,
         });
     }
-    book.assets = assets.into_values().collect::<Vec<AssetRecord>>();
     if book.chapters.is_empty() {
         return Err(invalid("EPUB", "no readable content"));
     }
+    if let Some(cover) = cover {
+        let bytes = member(&mut zip, &cover.path, MAX_IMAGE_BYTES)?;
+        let asset = store_image(assets_dir, &mut assets, &bytes, true)?;
+        // Preserve an authored occurrence (including notes and nested tables)
+        // wherever it already appears. Identical bytes use the same asset ID.
+        let present = book
+            .chapters
+            .iter()
+            .any(|chapter| has_image(&chapter.blocks, &asset.id))
+            || book
+                .footnotes
+                .iter()
+                .any(|note| has_image(&note.blocks, &asset.id));
+        if !present {
+            // This is an explicitly declared cover, not an inferred spine
+            // chapter. Index zero and the reserved ID distinguish the fallback
+            // placement; retain the original linear chapter IDs and indices.
+            book.chapters.insert(
+                0,
+                Chapter {
+                    id: "epub-front-cover".into(),
+                    title: "Front cover".into(),
+                    index: 0,
+                    blocks: vec![image_block("epub-front-cover-image".into(), asset, "")],
+                    provenance: Some(ChapterProvenance {
+                        source_sha256: sha256_bytes(&bytes),
+                        source_locator: Some(cover.path.clone()),
+                        pages: vec![],
+                        authored_navigation_title: false,
+                    }),
+                },
+            );
+        }
+    }
+    book.assets = assets.into_values().collect::<Vec<AssetRecord>>();
     book.validate()?;
     Ok(book)
 }
