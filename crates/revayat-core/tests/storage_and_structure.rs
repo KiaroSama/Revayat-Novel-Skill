@@ -294,6 +294,7 @@ fn book_with_nested_table() -> BookDocument {
                 grid_before: 1,
                 grid_after: 0,
                 header: true,
+                cant_split: None,
             }],
         }],
         ..Chapter::default()

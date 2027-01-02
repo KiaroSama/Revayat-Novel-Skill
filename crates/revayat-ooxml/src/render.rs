@@ -389,7 +389,7 @@ impl<'a> Renderer<'a> {
         let mut active: BTreeMap<u32, (u32, u32)> = BTreeMap::new();
         for row in rows {
             out.push_str("<w:tr>");
-            if row.header || row.grid_before > 0 || row.grid_after > 0 {
+            if row.header || row.grid_before > 0 || row.grid_after > 0 || row.cant_split.is_some() {
                 out.push_str("<w:trPr>");
                 for (tag, value) in [
                     ("gridBefore", row.grid_before),
@@ -398,6 +398,9 @@ impl<'a> Renderer<'a> {
                     if value > 0 {
                         let _ = write!(out, r#"<w:{tag} w:val="{value}"/>"#);
                     }
+                }
+                if let Some(value) = row.cant_split {
+                    let _ = write!(out, r#"<w:cantSplit w:val="{value}"/>"#);
                 }
                 if row.header {
                     out.push_str("<w:tblHeader/>");

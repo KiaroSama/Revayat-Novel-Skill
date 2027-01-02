@@ -22,6 +22,7 @@ impl Intake<'_> {
                 header: child(row, W, "trPr")
                     .and_then(|p| child(p, W, "tblHeader"))
                     .is_some_and(on),
+                cant_split: row_cant_split(row)?,
                 cells: Vec::new(),
                 grid_before,
                 grid_after,
@@ -109,4 +110,27 @@ pub(crate) fn row_offsets(row: Node<'_, '_>) -> Result<(u32, u32), OoxmlError> {
             .map_or(Ok(0), |grid| measure(grid, "val"))
     };
     Ok((offset("gridBefore")?, offset("gridAfter")?))
+}
+
+/// Preserve the explicit row property separately from inherited table styles.
+pub(crate) fn row_cant_split(row: Node<'_, '_>) -> Result<Option<bool>, OoxmlError> {
+    let mut controls = row
+        .children()
+        .filter(|p| p.has_tag_name((W, "trPr")))
+        .flat_map(|p| p.children().filter(|c| c.has_tag_name((W, "cantSplit"))));
+    let Some(control) = controls.next() else {
+        return Ok(None);
+    };
+    if controls.next().is_some() {
+        return Err(OoxmlError::Package(
+            "duplicate Word cantSplit property".into(),
+        ));
+    }
+    match control.attribute((W, "val")) {
+        None | Some("1" | "true" | "on") => Ok(Some(true)),
+        Some("0" | "false" | "off") => Ok(Some(false)),
+        Some(_) => Err(OoxmlError::Unsupported(
+            "invalid Word cantSplit value".into(),
+        )),
+    }
 }

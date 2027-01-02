@@ -5,6 +5,7 @@ fn merged_book(assets: &Path, good: &Path) -> Result<BookDocument, Box<dyn std::
     let Block::Table { rows, .. } = &mut book.chapters[0].blocks[2] else {
         return Err("missing fixture table".into());
     };
+    rows[0].cant_split = Some(true);
     rows[0].grid_before = 1;
     rows[0].grid_after = 1;
     rows[0].cells[0].grid_span = Some(2);
@@ -27,6 +28,7 @@ fn merged_book(assets: &Path, good: &Path) -> Result<BookDocument, Box<dyn std::
         ..Default::default()
     });
     rows.push(TableRow {
+        cant_split: Some(false),
         grid_before: 1,
         grid_after: 1,
         cells: vec![TableCell {
@@ -69,6 +71,8 @@ fn table_ownership_case() -> Result<(), Box<dyn std::error::Error>> {
     let old = &xml[moved.start..next.start];
     let new = format!("{}{}", &xml[moved.end..next.start], &xml[moved.clone()]);
     for (old, new) in [
+        (r#"<w:cantSplit w:val="true"/>"#, ""),
+        (r#"<w:cantSplit w:val="false"/>"#, r#"<w:cantSplit/>"#),
         (r#"<w:vMerge w:val="restart"/>"#, ""),
         (
             r#"<w:gridSpan w:val="2"/><w:vMerge w:val="continue"/>"#,
@@ -102,6 +106,40 @@ fn table_ownership_control() -> Result<(), Box<dyn std::error::Error>> {
     };
     assert_eq!((rows[1].grid_before, rows[1].grid_after), (1, 1));
     assert_eq!(rows[0].cells[0].row_span, Some(2));
+    assert_eq!(rows[0].cant_split, Some(true));
+    assert_eq!(rows[1].cant_split, Some(false));
+    let Block::Table { rows: nested, .. } = &rows[0].cells[0].blocks[1] else {
+        return Err("missing nested table".into());
+    };
+    assert_eq!(nested[0].cant_split, None);
+    let legacy = serde_json::to_value(TableRow::default())?;
+    assert!(legacy.get("cant_split").is_none());
+    assert_eq!(serde_json::from_value::<TableRow>(legacy)?.cant_split, None);
+    let changed = temp.path().join("cant-split.docx");
+    for (replacement, expected) in [
+        ("<w:cantSplit/>", Some(true)),
+        (r#"<w:cantSplit w:val="on"/>"#, Some(true)),
+        (r#"<w:cantSplit w:val="off"/>"#, Some(false)),
+        ("", None),
+    ] {
+        rewrite_part(&good, &changed, "word/document.xml", |xml| {
+            xml.replacen(r#"<w:cantSplit w:val="true"/>"#, replacement, 1)
+        })?;
+        let copy = read_docx(&changed, &temp.path().join("variant-assets"))?;
+        let Block::Table { rows, .. } = &copy.chapters[0].blocks[2] else {
+            return Err("missing imported table variant".into());
+        };
+        assert_eq!(rows[0].cant_split, expected);
+    }
+    for malformed in [
+        r#"<w:cantSplit w:val="bad"/>"#,
+        "<w:cantSplit/><w:cantSplit/>",
+    ] {
+        rewrite_part(&good, &changed, "word/document.xml", |xml| {
+            xml.replacen(r#"<w:cantSplit w:val="true"/>"#, malformed, 1)
+        })?;
+        assert!(read_docx(&changed, &temp.path().join("invalid-assets")).is_err());
+    }
     assert!(matches!(rows[0].cells[0].blocks[1], Block::Table { .. }));
     Ok(())
 }
