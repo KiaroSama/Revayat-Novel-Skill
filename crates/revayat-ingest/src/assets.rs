@@ -67,6 +67,14 @@ pub(crate) fn write_derivations(
 mod asset_contracts;
 
 pub(crate) fn read_file(path: &Path, limit: u64) -> Result<Vec<u8>, IngestError> {
+    // Opening a FIFO can wait indefinitely before handle metadata is available.
+    // Preserve ordinary symlink resolution, then check the opened handle as well.
+    if !fs::metadata(path)
+        .map_err(|e| io("open", path, e))?
+        .is_file()
+    {
+        return Err(IngestError::UnsafePath(path.display().to_string()));
+    }
     let file = File::open(path).map_err(|e| io("open", path, e))?;
     if !file
         .metadata()

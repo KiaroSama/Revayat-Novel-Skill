@@ -35,6 +35,33 @@ fn writes_are_idempotent_and_never_replace_owned_bytes() -> TestResult {
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn non_regular_source_is_refused_before_blocking_open() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let fifo = dir.path().join("source.fifo");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()?
+            .success()
+    );
+    let regular = dir.path().join("source.txt");
+    fs::write(&regular, b"ordinary")?;
+    let alias = dir.path().join("alias.txt");
+    std::os::unix::fs::symlink(&regular, &alias)?;
+    assert_eq!(read_file(&alias, 8)?, b"ordinary");
+    let (tx, rx) = std::sync::mpsc::channel();
+    // A regression must fail promptly even without a writer opening the FIFO.
+    let worker = std::thread::spawn(move || {
+        let rejected = matches!(read_file(&fifo, 8), Err(IngestError::UnsafePath(_)));
+        let _ = tx.send(rejected);
+    });
+    assert!(rx.recv_timeout(std::time::Duration::from_secs(2))?);
+    worker.join().map_err(|_| "source read panicked")?;
+    Ok(())
+}
+
 #[test]
 fn image_store_tracks_exact_identity_and_derivation() -> TestResult {
     let dir = tempfile::tempdir()?;
