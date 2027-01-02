@@ -10,7 +10,7 @@ use crate::{
     profile::{FontProfile, FontRole, ProfileRun},
     reader::{measure, on},
     render::{bookmark, safe_hyperlink},
-    table::row_offsets,
+    table::{row_cant_split, row_offsets},
 };
 
 pub(super) struct RunComparison<'a, 'doc, 'input> {
@@ -505,7 +505,7 @@ pub(super) fn compare_table_rows<'a>(
             report,
             "table-structure",
             part,
-            "published table rows, offsets, spans, or cell contents differ from Book IR",
+            "published table rows, row properties, spans, or cell contents differ from Book IR",
         );
     }
     Ok(())
@@ -522,11 +522,12 @@ fn table_matches(expected: &[TableRow], table: Node<'_, '_>) -> Result<bool, Oox
         let header = child(row, W, "trPr")
             .and_then(|p| child(p, W, "tblHeader"))
             .is_some_and(on);
-        if (before, after, header)
+        if (before, after, header, row_cant_split(row)?)
             != (
                 expected_row.grid_before,
                 expected_row.grid_after,
                 expected_row.header,
+                expected_row.cant_split,
             )
         {
             return Ok(false);

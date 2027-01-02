@@ -46,6 +46,8 @@ pub struct TableCell {
 pub struct TableRow {
     pub cells: Vec<TableCell>,
     pub header: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cant_split: Option<bool>,
     #[serde(skip_serializing_if = "is_zero")]
     pub grid_before: u32,
     #[serde(skip_serializing_if = "is_zero")]
