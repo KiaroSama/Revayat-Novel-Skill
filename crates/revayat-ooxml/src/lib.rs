@@ -12,6 +12,7 @@ mod profile;
 mod reader;
 mod render;
 mod sections;
+mod settings;
 mod table;
 mod writer;
 pub use writer::navigation::navigation_only_toc_links;

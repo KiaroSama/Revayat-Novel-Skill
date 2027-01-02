@@ -279,6 +279,7 @@ fn qa_book() -> BookDocument {
         title: "فصل آزمایشی".into(),
         language: "fa".into(),
         page_geometry: PageGeometry::default(),
+        mirror_margins: false,
         sections: Vec::new(),
         chapters: vec![Chapter {
             id: "ch01".into(),

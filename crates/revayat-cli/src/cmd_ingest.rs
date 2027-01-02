@@ -567,6 +567,7 @@ fn read_plain_text(path: &std::path::Path) -> Result<BookDocument> {
         title: title.clone(),
         language: "en".into(),
         page_geometry: PageGeometry::default(),
+        mirror_margins: false,
         sections: Vec::new(),
         chapters: vec![Chapter {
             id: "ch0001".into(),
