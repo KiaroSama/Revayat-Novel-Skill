@@ -254,6 +254,28 @@ fn plugin_manifests_conform_to_release_contract() {
             Ok(s) => s,
             Err(e) => panic!("read {rel}: {e}"),
         };
+        if rel.ends_with(".yaml") || rel.ends_with(".yml") {
+            let get = |key: &str| {
+                let prefix = format!("{key}:");
+                raw.lines().find_map(|line| {
+                    let val = line.trim().strip_prefix(&prefix)?.trim();
+                    Some(
+                        val.strip_prefix('"')
+                            .and_then(|s| s.strip_suffix('"'))
+                            .or_else(|| val.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+                            .unwrap_or(val),
+                    )
+                })
+            };
+            assert_eq!(get("name"), Some("revayat-novel"), "manifest {rel} name");
+            assert_eq!(
+                get("version"),
+                Some(env!("CARGO_PKG_VERSION")),
+                "manifest {rel} version mismatch"
+            );
+            assert_eq!(get("skills"), Some("./skills/"), "manifest {rel} skills");
+            continue;
+        }
         let doc: Value = match serde_json::from_str(&raw) {
             Ok(v) => v,
             Err(e) => panic!("parse {rel}: {e}"),

@@ -111,12 +111,33 @@ fn read_package_file(path: &Path, limit: usize) -> Option<Vec<u8>> {
     (bytes.len() <= limit).then_some(bytes)
 }
 
+fn yaml_scalar<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    let prefix = format!("{key}:");
+    text.lines().find_map(|line| {
+        let rest = line.trim().strip_prefix(&prefix)?;
+        let val = rest.trim();
+        let val = val
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .or_else(|| val.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+            .unwrap_or(val);
+        Some(val)
+    })
+}
+
 fn manifest_valid(root: &Path, relative: &str) -> bool {
     let Some(bytes) = read_package_file(&root.join(relative), 1024 * 1024) else {
         return false;
     };
     if relative.ends_with(".md") {
         return std::str::from_utf8(&bytes).is_ok_and(|text| !text.trim().is_empty());
+    }
+    if relative.ends_with(".yaml") || relative.ends_with(".yml") {
+        return std::str::from_utf8(&bytes).is_ok_and(|text| {
+            yaml_scalar(text, "name") == Some("revayat-novel")
+                && yaml_scalar(text, "version") == Some(env!("CARGO_PKG_VERSION"))
+                && yaml_scalar(text, "skills") == Some("./skills/")
+        });
     }
     let Ok(manifest) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
         return false;

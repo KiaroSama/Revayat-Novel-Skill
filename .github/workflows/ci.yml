@@ -232,9 +232,27 @@ jobs:
           jq -e --rawfile expected "$payload" '
             type == "array" and (sort == ($expected | split("\n") | map(rtrimstr("\r")) | map(select(length > 0))))
           ' install/payload.json >/dev/null
-          for manifest in .devin-plugin/plugin.json .copilot-plugin/plugin.json .kimi-plugin/plugin.json .hermes-plugin/plugin.yaml .muse-plugin/plugin.json gemini-extension.json; do
+          for manifest in .devin-plugin/plugin.json .copilot-plugin/plugin.json .kimi-plugin/plugin.json .muse-plugin/plugin.json gemini-extension.json; do
             jq -e --slurpfile ref .claude-plugin/plugin.json '.name == $ref[0].name and .version == $ref[0].version and .description == $ref[0].description' "$manifest" >/dev/null
           done
+          python3 - <<'PY'
+          import json
+          ref = json.load(open(".claude-plugin/plugin.json", encoding="utf-8"))
+          fields = {}
+          for line in open(".hermes-plugin/plugin.yaml", encoding="utf-8"):
+              line = line.strip()
+              if not line or line.startswith("#"):
+                  continue
+              k, v = line.split(":", 1)
+              v = v.strip()
+              if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+                  v = v[1:-1]
+              fields[k.strip()] = v
+          assert fields.get("name") == ref["name"], fields
+          assert fields.get("version") == ref["version"], fields
+          assert fields.get("description") == ref["description"], fields
+          assert fields.get("skills") == "./skills/", fields
+          PY
           for manifest in .claude-plugin/plugin.json .codex-plugin/plugin.json .cursor-plugin/plugin.json .antigravity-plugin/plugin.json plugin.json; do
             jq -e --arg version "$version" '.name == "revayat-novel" and .version == $version and .license == "GPL-3.0-or-later" and .author.email == "Kiaro.Sama.Dev@gmail.com"' "$manifest" >/dev/null
           done
@@ -272,7 +290,7 @@ jobs:
           done
           expected_muse=$(printf '%s\n' "${skills[@]}" | jq -Rn '[inputs | {id: ., path: ("skills/" + . + "/SKILL.md")}]')
           jq -e --argjson expected "$expected_muse" '.capabilities.skills == $expected' .muse-plugin/plugin.json >/dev/null
-          for manifest in .claude-plugin/plugin.json .codex-plugin/plugin.json .cursor-plugin/plugin.json .copilot-plugin/plugin.json .kimi-plugin/plugin.json .hermes-plugin/plugin.yaml; do
+          for manifest in .claude-plugin/plugin.json .codex-plugin/plugin.json .cursor-plugin/plugin.json .copilot-plugin/plugin.json .kimi-plugin/plugin.json; do
             jq -e '.skills == "./skills/"' "$manifest" >/dev/null
           done
           expected_paths=$(printf './skills/%s\n' "${skills[@]}" | jq -Rn '[inputs]')
