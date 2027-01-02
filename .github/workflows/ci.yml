@@ -81,7 +81,7 @@ jobs:
           trap 'rm -rf -- "$tools"' EXIT
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libreoffice-writer tesseract-ocr tesseract-ocr-eng tesseract-ocr-fas
-          export REVAYAT_EQUIPPED=1 REVAYAT_REQUIRE_RENDERER=1
+          export REVAYAT_EQUIPPED=1 REVAYAT_REQUIRE_RENDERER=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
           rustup component add llvm-tools-preview
           curl --fail --silent --show-error --location --retry 3 --proto '=https' \
               https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.4/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz \
@@ -310,7 +310,7 @@ jobs:
             test -s "$book/references/editorial-skills/$guide/GUIDE.md"
             grep -Fxq "references/editorial-skills/$guide/GUIDE.md" "$payload"
             while IFS= read -r -d '' file; do
-              member="${file#skills/$guide/}"
+              member="${file#"skills/$guide/"}"
               mirror="$book/references/editorial-skills/$guide/$member"
               if [[ "$member" == SKILL.md ]]; then
                 mirror="$book/references/editorial-skills/$guide/GUIDE.md"
