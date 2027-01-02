@@ -536,6 +536,9 @@ fn table_matches(expected: &[TableRow], table: Node<'_, '_>) -> Result<bool, Oox
         let mut expected_cells = expected_row.cells.iter();
         for cell in row.children().filter(|n| n.has_tag_name((W, "tc"))) {
             let properties = child(cell, W, "tcPr");
+            if properties.and_then(|p| child(p, W, "hMerge")).is_some() {
+                return Ok(false);
+            }
             let width = properties
                 .and_then(|p| child(p, W, "gridSpan"))
                 .map_or(Ok(1), |span| measure(span, "val"))?;
