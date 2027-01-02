@@ -105,7 +105,13 @@ fn load(path: &Path) -> Result<(ScanSurvey, RgbaImage), IngestError> {
     let mut pixels = reader.decode()?.into_rgba8();
     let count = crate::compute::run(pixels.as_mut(), 0)
         .unwrap_or_else(|| pixels.pixels().filter(|p| colored(&p.0)).count());
-    let colored_fraction = count as f64 / f64::from(width_px) / f64::from(height_px);
+    // Match the colored-pixel predicate: transparent padding is not page content.
+    let visible_count = pixels.pixels().filter(|p| p.0[3] != 0).count();
+    let colored_fraction = if visible_count == 0 {
+        0.0
+    } else {
+        count as f64 / visible_count as f64
+    };
     let dpi = density(&bytes, format);
     Ok((
         ScanSurvey {
