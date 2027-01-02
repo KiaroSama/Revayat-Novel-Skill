@@ -8,6 +8,8 @@ pub mod layout;
 pub mod markup;
 pub mod naming;
 pub mod notegraph;
+pub mod page_numbering;
+pub use page_numbering::{PageNumberFormat, PageNumbering};
 pub mod provenance;
 pub mod runlog;
 pub mod runstate;

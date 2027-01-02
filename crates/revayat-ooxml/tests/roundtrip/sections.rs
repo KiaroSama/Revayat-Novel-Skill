@@ -1,6 +1,7 @@
 use super::*;
 use revayat_core::{
-    ChapterProvenance, DocumentSection, Orientation, PageGeometry, PageProvenance, SectionKind,
+    ChapterProvenance, DocumentSection, Orientation, PageGeometry, PageNumberFormat, PageNumbering,
+    PageProvenance, SectionKind,
 };
 
 fn landscape() -> PageGeometry {
@@ -70,10 +71,79 @@ fn sections_keep_boundaries_after_paragraphs_and_tables() -> Result<(), Box<dyn 
             "{old}"
         );
     }
+    let historical_json = book.to_json()?;
+    assert!(!historical_json.contains("page_numbering"));
+    assert_eq!(BookDocument::from_json(&historical_json)?.to_json()?, historical_json);
+    // A normal Roman front matter and decimal restart is valid input. Inject
+    // authored numbering into an otherwise valid source package.
+    let front = r#"<w:pgNumType w:fmt="lowerRoman" w:start="5"/>"#;
+    let body = r#"<w:pgNumType w:fmt="decimal" w:start="1"/>"#;
     rewrite_part(&output, &changed, "word/document.xml", |xml| {
-        xml.replacen("<w:sectPr>", "<w:sectPr><w:pgNumType w:start=\"5\"/>", 1)
+        xml.replacen(
+            r#"w:gutter="121"/><w:bidi"#,
+            &format!(r#"w:gutter="121"/>{front}<w:bidi"#),
+            1,
+        )
+        .replacen(
+            r#"w:gutter="0"/><w:bidi"#,
+            &format!(r#"w:gutter="0"/>{body}<w:bidi"#),
+            1,
+        )
     })?;
-    assert!(read_docx(&changed, &dir.path().join("unsupported")).is_err());
+    let authored = read_docx(&changed, &dir.path().join("numbered-source"))?;
+    assert_eq!(
+        authored.sections[0].page_numbering,
+        Some(PageNumbering {
+            format: PageNumberFormat::LowerRoman,
+            start: Some(5),
+        })
+    );
+    assert_eq!(
+        authored.sections[1].page_numbering,
+        Some(PageNumbering {
+            format: PageNumberFormat::Decimal,
+            start: Some(1),
+        })
+    );
+    assert!(authored.sections[2].page_numbering.is_none());
+    // The default decimal setting is semantically identical to omission and
+    // must retain the historical serialized section representation.
+    rewrite_part(&output, &changed, "word/document.xml", |xml| {
+        xml.replacen(
+            r#"w:gutter="121"/><w:bidi"#,
+            r#"w:gutter="121"/><w:pgNumType w:fmt="decimal"/><w:bidi"#,
+            1,
+        )
+    })?;
+    let default = read_docx(&changed, &dir.path().join("default-numbering"))?;
+    assert_eq!(default.sections[0], book.sections[0]);
+
+    for bad in [
+        r#"<w:pgNumType w:start="-1"/>"#,
+        r#"<w:pgNumType w:start="2147483648"/>"#,
+        r#"<w:pgNumType w:start="1.5"/>"#,
+        r#"<w:pgNumType w:fmt="lowerLetter"/>"#,
+        r#"<w:pgNumType w:chapStyle="1"/>"#,
+        r#"<w:pgNumType w:chapSep="hyphen"/>"#,
+        r#"<w:pgNumType w:fmt="decimal"/><w:pgNumType w:fmt="decimal"/>"#,
+        r#"<w:pgNumType><w:foo/></w:pgNumType>"#,
+        r#"<w:pgNumType fmt="decimal"/>"#,
+    ] {
+        rewrite_part(&output, &changed, "word/document.xml", |xml| {
+            xml.replacen(
+                r#"w:gutter="121"/><w:bidi"#,
+                &format!(r#"w:gutter="121"/>{bad}<w:bidi"#),
+                1,
+            )
+        })?;
+        assert!(read_docx(&changed, &dir.path().join("unsupported")).is_err(), "{bad}");
+    }
+    book.sections[0].page_numbering = authored.sections[0].page_numbering;
+    book.sections[1].page_numbering = authored.sections[1].page_numbering;
+    book.sections[2].page_numbering = Some(PageNumbering {
+        format: PageNumberFormat::UpperRoman,
+        start: Some(0),
+    });
     book.sections[0].furniture.header = Some("Vol. 1 از کتاب".into());
     book.sections[0].furniture.footer_page = true;
     build_docx(
@@ -85,6 +155,26 @@ fn sections_keep_boundaries_after_paragraphs_and_tables() -> Result<(), Box<dyn 
         },
     )?;
     assert!(check_docx(&changed, Some(&book))?.summary(None).ok);
+    let numbered = read_docx(&changed, &dir.path().join("numbered-round-trip"))?;
+    assert_eq!(
+        numbered.sections.iter().map(|s| s.page_numbering).collect::<Vec<_>>(),
+        book.sections.iter().map(|s| s.page_numbering).collect::<Vec<_>>()
+    );
+    let numbered_xml = Package::open(&changed)?.xml("word/document.xml")?;
+    assert!(numbered_xml.contains(front));
+    assert!(numbered_xml.contains(body));
+    assert!(numbered_xml.contains(r#"<w:pgNumType w:fmt="upperRoman" w:start="0"/>"#));
+    let tampered = dir.path().join("numbering-tampered.docx");
+    for (old, new) in [
+        (front, ""),
+        (front, r#"<w:pgNumType w:fmt="upperRoman" w:start="5"/>"#),
+        (body, r#"<w:pgNumType w:fmt="decimal" w:start="2"/>"#),
+    ] {
+        rewrite_part(&changed, &tampered, "word/document.xml", |xml| {
+            xml.replacen(old, new, 1)
+        })?;
+        assert!(!check_docx(&tampered, Some(&book))?.summary(None).ok);
+    }
     book.sections[1].end = 1;
     assert!(book.validate().is_err());
     book.sections[1].end = 3;

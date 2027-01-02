@@ -3,9 +3,69 @@ use crate::{
     opc::{Package, Relationship, W, child, required},
     reader::{measure, on},
 };
-use revayat_core::{Block, BookDocument, DocumentSection, Orientation, SectionKind, SourceFormat};
+use revayat_core::{
+    Block, BookDocument, DocumentSection, Orientation, PageNumberFormat, PageNumbering, SectionKind,
+    SourceFormat,
+};
 use roxmltree::Node;
 use std::collections::BTreeMap;
+
+fn read_page_numbering(section: Node<'_, '_>) -> Result<Option<PageNumbering>, OoxmlError> {
+    let mut elements = section
+        .children()
+        .filter(|node| node.has_tag_name((W, "pgNumType")));
+    let Some(numbering) = elements.next() else {
+        return Ok(None);
+    };
+    if elements.next().is_some()
+        || numbering.attributes().any(|attribute| {
+            attribute.namespace() != Some(W) || !matches!(attribute.name(), "fmt" | "start")
+        })
+        || numbering.children().any(|child| {
+            child.is_element() || child.text().is_some_and(|text| !text.trim().is_empty())
+        })
+    {
+        return Err(OoxmlError::Unsupported(
+            "unsupported section page numbering".into(),
+        ));
+    }
+    let format = match numbering.attribute((W, "fmt")) {
+        None | Some("decimal") => PageNumberFormat::Decimal,
+        Some("lowerRoman") => PageNumberFormat::LowerRoman,
+        Some("upperRoman") => PageNumberFormat::UpperRoman,
+        _ => {
+            return Err(OoxmlError::Unsupported(
+                "unsupported page number format".into(),
+            ));
+        }
+    };
+    let start = numbering
+        .attribute((W, "start"))
+        .map(|_| measure(numbering, "start"))
+        .transpose()?;
+    let value = PageNumbering { format, start };
+    if !value.valid_start() {
+        return Err(OoxmlError::Unsupported(
+            "page number start exceeds supported range".into(),
+        ));
+    }
+    Ok((!value.is_default()).then_some(value))
+}
+
+fn page_numbering_xml(numbering: Option<PageNumbering>) -> String {
+    let Some(numbering) = numbering else {
+        return String::new();
+    };
+    let format = match numbering.format {
+        PageNumberFormat::Decimal => "decimal",
+        PageNumberFormat::LowerRoman => "lowerRoman",
+        PageNumberFormat::UpperRoman => "upperRoman",
+    };
+    let start = numbering
+        .start
+        .map_or_else(String::new, |start| format!(r#" w:start="{start}""#));
+    format!(r#"<w:pgNumType w:fmt="{format}"{start}/>"#)
+}
 
 pub(crate) fn section_node<'a, 'd>(n: Node<'a, 'd>) -> Option<Node<'a, 'd>> {
     if n.has_tag_name((W, "sectPr")) {
@@ -24,15 +84,7 @@ pub(crate) fn read(
     index: usize,
     end: usize,
 ) -> Result<DocumentSection, OoxmlError> {
-    if let Some(numbering) = child(n, W, "pgNumType")
-        && numbering
-            .attributes()
-            .any(|a| a.name() != "fmt" || a.value() != "decimal")
-    {
-        return Err(OoxmlError::Unsupported(
-            "custom page numbering or restart".into(),
-        ));
-    }
+    let page_numbering = read_page_numbering(n)?;
     if child(n, W, "titlePg").is_some_and(on) {
         return Err(OoxmlError::Unsupported(
             "section has distinct first-page furniture".into(),
@@ -41,6 +93,7 @@ pub(crate) fn read(
     let mut result = DocumentSection {
         index,
         end,
+        page_numbering,
         ..Default::default()
     };
     let page = &mut result.geometry;
@@ -96,6 +149,7 @@ pub(crate) fn read(
 
 pub(crate) fn xml(section: &DocumentSection, references: &str) -> String {
     let g = section.geometry;
+    let page_numbering = page_numbering_xml(section.page_numbering);
     let orientation = if g.orientation == Orientation::Landscape {
         "landscape"
     } else {
@@ -109,7 +163,7 @@ pub(crate) fn xml(section: &DocumentSection, references: &str) -> String {
         SectionKind::NextColumn => "nextColumn",
     };
     format!(
-        r#"<w:sectPr>{references}<w:type w:val="{kind}"/><w:pgSz w:w="{}" w:h="{}" w:orient="{orientation}"/><w:pgMar w:top="{}" w:right="{}" w:bottom="{}" w:left="{}" w:header="{}" w:footer="{}" w:gutter="{}"/><w:bidi/></w:sectPr>"#,
+        r#"<w:sectPr>{references}<w:type w:val="{kind}"/><w:pgSz w:w="{}" w:h="{}" w:orient="{orientation}"/><w:pgMar w:top="{}" w:right="{}" w:bottom="{}" w:left="{}" w:header="{}" w:footer="{}" w:gutter="{}"/>{page_numbering}<w:bidi/></w:sectPr>"#,
         g.width_twips,
         g.height_twips,
         g.margin_top_twips,

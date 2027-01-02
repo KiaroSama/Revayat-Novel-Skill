@@ -61,7 +61,13 @@ control is explicitly false, not an inherited accidental template value.
 
 Use `revayat-novel build <work> --out <file.docx>`. The Rust OOXML writer handles
 styles, paragraph/run direction, real footnotes, headings/bookmarks, hyperlinks,
-TOC fields and section page setup. Preserve source trim size instead of applying
+TOC fields and section page setup. Preserve authored section page numbering
+for decimal and lower/upper Roman formats, including explicit nonnegative
+restarts in the interoperable signed 32-bit range. Unsupported chapter-number
+prefixes and other numbering formats are refused. A preview or shard beginning
+partway through a section retains the format but not the authored restart;
+its original page number is unknown until the complete book is rendered.
+Preserve source trim size instead of applying
 a generic A4/Letter template. Use `w:bidi`, logical start alignment, and embedded static Vazirmatn from `skills/revayat-novel/assets/fonts/vazirmatn/`. Apply the [RLI/PDI rule](persian-typography.md#mixed-persian-and-latin) to mixed-script sentences;
 never reverse Unicode strings or pre-shape their letters.
 
