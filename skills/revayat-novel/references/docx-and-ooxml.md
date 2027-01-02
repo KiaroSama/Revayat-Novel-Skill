@@ -251,7 +251,9 @@ Exclude faces, publisher marks, rules and any surviving artwork.
 
 For an opt-in edition, save the edited PNG and its eight-bit grayscale PNG
 mask in `work/illustrations/`. Use white pixels for the approved lettering
-area and black pixels for protected art. Keep the source at native resolution
+area and black pixels for protected art. An all-white mask is refused because
+it leaves no source pixels protected; keep the original until a localized
+lettering mask is available. Keep the source at native resolution
 with its existing Book IR drawing dimensions. The verifier accepts upright,
 eight-bit PNG, JPEG and BMP originals. Keep the displayed color profile and
 gamma, and use a single-frame edited PNG.

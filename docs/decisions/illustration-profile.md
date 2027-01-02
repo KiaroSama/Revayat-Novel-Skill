@@ -17,7 +17,9 @@ pixels, drawing geometry, separate edited PNG, mask, localized text,
 accessible description and approval reviewer. Pixel comparison uses decoded
 RGBA samples at the source resolution, including the alpha channel. The
 eight-bit grayscale mask uses white for every permitted pixel and black for
-every protected pixel. Amend the approved mask when antialiasing extends the
+every protected pixel. An all-white mask offers no preservation evidence and
+is refused. Keep the original if a localized lettering mask cannot protect
+any source pixels. Amend the approved mask when antialiasing extends the
 lettering area.
 
 ## Alternatives
@@ -36,6 +38,7 @@ lettering area.
 | Printed title on textured paper | Accept when the title follows the intended axis and the paper has no halo or rectangular seam. | Unmasked paper samples must match. A human checks the reconstructed grain, axis and seam. |
 | Unmodified logo beside edited credits | Keep the protected logo and unchanged placements byte-identical. | A fixture packages the same source twice and applies its approved derivative to one placement. |
 | One foreign pixel or displaced letter | Refuse any changed pixel outside the mask and report its coordinates. | The byte-different synthetic PNG changes just one protected sample. A reviewer localizes an edit that stays within the mask but changes the wrong glyph. |
+| Entirely white mask | Refuse even with matching approval hashes; no source pixels are protected. | A CLI fixture tries to authorize a changed lettering pixel and a damaged protected mark by making both mask pixels white. A mixed mask remains valid. |
 | Clipped glyph | Refuse visual approval even if the image passed the pixel check. | Inspect the stroke edges and dots on the exact generated pages and confirm they remain visible. |
 | Visible seam or halo | Refuse visual approval until the repair blends with the adjacent art. | The pixel comparison checks protected samples. Human review covers the transition inside the approved mask. |
 | Missing accessible description | Refuse the profile. | The package check also compares the actual Word drawing description with the approved value. |

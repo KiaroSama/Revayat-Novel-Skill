@@ -339,6 +339,11 @@ fn compare_pixels(
             differs = true;
         }
     }
+    // Pixel preservation is vacuous if every source pixel is approved for
+    // alteration. Require some protected artwork on this placement.
+    if !mask.as_raw().contains(&0) {
+        return Err(invalid("mask must contain protected pixels"));
+    }
     if !differs {
         return Err(invalid("derivative contains no approved lettering edit"));
     }

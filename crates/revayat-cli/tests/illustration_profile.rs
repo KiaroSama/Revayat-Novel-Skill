@@ -32,6 +32,13 @@ const MASK: &[u8] = &[
     50, 186, 43, 146, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
 ];
 
+const ALL_WHITE_MASK: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 2, 0, 0,
+    0, 1, 8, 0, 0, 0, 0, 209, 73, 32, 86, 0, 0, 0, 11, 73, 68, 65, 84, 120, 156, 99,
+    248, 255, 31, 0, 3, 0, 1, 255, 252, 37, 220, 81, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66,
+    96, 130,
+];
+
 fn cli(path: &Path, args: &[&str]) -> Result<std::process::Output, std::io::Error> {
     Command::new(env!("CARGO_BIN_EXE_revayat-novel"))
         .current_dir(path)
@@ -378,5 +385,57 @@ fn illustration_profile_equipped_render_smoke() -> TestResult {
             .as_array()
             .is_some_and(|pages| !pages.is_empty())
     );
+    Ok(())
+}
+
+#[test]
+fn illustration_profile_rejects_an_entirely_unprotected_image() -> TestResult {
+    let tmp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    let path = tmp.path();
+    let book = fixture(path)?;
+    let mut approved = approval(path, &book)?;
+    let book_bytes = fs::read(path.join("art/book.json"))?;
+    let profile = path.join("art/illustration-profile.json");
+    fs::write(&profile, serde_json::to_vec(&approved)?)?;
+    let control = cli(
+        path,
+        &[
+            "build",
+            "art",
+            "--out",
+            "control.docx",
+            "--illustration-profile",
+        ],
+    )?;
+    assert!(
+        control.status.success(),
+        "{}",
+        String::from_utf8_lossy(&control.stderr)
+    );
+
+    // Rehash the derivative that changes the protected mark and the new mask.
+    // Hash identity alone must not authorize the entire picture for alteration.
+    fs::write(path.join("art/illustrations/lettered.png"), DAMAGED)?;
+    fs::write(path.join("art/illustrations/mask.png"), ALL_WHITE_MASK)?;
+    approved["placements"][0]["edited_sha256"] = sha256_bytes(DAMAGED).into();
+    approved["placements"][0]["mask_sha256"] = sha256_bytes(ALL_WHITE_MASK).into();
+    fs::write(&profile, serde_json::to_vec(&approved)?)?;
+    let refused = cli(
+        path,
+        &[
+            "build",
+            "art",
+            "--out",
+            "unprotected.docx",
+            "--illustration-profile",
+        ],
+    )?;
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("mask must contain protected pixels")
+    );
+    assert!(!path.join("unprotected.docx").exists());
+    assert_eq!(fs::read(path.join("art/assets/original.png"))?, INPUT);
+    assert_eq!(fs::read(path.join("art/book.json"))?, book_bytes);
     Ok(())
 }
