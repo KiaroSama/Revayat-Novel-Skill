@@ -42,6 +42,9 @@ pub struct DocumentSection {
     pub page_numbering: Option<PageNumbering>,
     pub geometry: PageGeometry,
     pub kind: SectionKind,
+    /// An authored page-level vertical alignment; absence preserves the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vertical_alignment: Option<SectionVerticalAlignment>,
     pub header_distance: u32,
     pub footer_distance: u32,
     pub gutter: u32,
@@ -59,6 +62,7 @@ impl Default for DocumentSection {
             page_numbering: None,
             geometry: PageGeometry::default(),
             kind: SectionKind::NextPage,
+            vertical_alignment: None,
             header_distance: 720,
             footer_distance: 720,
             gutter: 0,
@@ -66,6 +70,16 @@ impl Default for DocumentSection {
             columns: None,
         }
     }
+}
+
+/// Word section-level vertical alignment for page content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SectionVerticalAlignment {
+    Top,
+    Center,
+    Both,
+    Bottom,
 }
 
 impl DocumentSection {
