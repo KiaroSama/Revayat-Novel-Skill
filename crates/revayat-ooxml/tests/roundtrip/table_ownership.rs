@@ -141,5 +141,85 @@ fn table_ownership_control() -> Result<(), Box<dyn std::error::Error>> {
         assert!(read_docx(&changed, &temp.path().join("invalid-assets")).is_err());
     }
     assert!(matches!(rows[0].cells[0].blocks[1], Block::Table { .. }));
+    legacy_horizontal_merge(&temp.path().join("hmerge"))?;
+    Ok(())
+}
+
+fn legacy_horizontal_merge(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let assets = root.join("assets");
+    let (mut book, _) = fixture(&assets)?;
+    let Block::Table { rows, .. } = &mut book.chapters[0].blocks[2] else {
+        return Err("missing fixture table".into());
+    };
+    rows[0].cells.push(TableCell {
+        blocks: vec![paragraph("merged", vec![run("merged heading")])],
+        grid_span: Some(2),
+        ..Default::default()
+    });
+    let good = root.join("canonical.docx");
+    build_docx(&book, &good, &BuildOptions {
+        assets_dir: assets,
+        ..Default::default()
+    })?;
+    let xml = Package::open(&good)?.xml("word/document.xml")?;
+    let document = roxmltree::Document::parse(&xml)?;
+    let merged = document.descendants()
+        .find(|n| n.has_tag_name("t") && n.text() == Some("merged heading"))
+        .and_then(|n| n.ancestors().find(|p| p.has_tag_name("tc")))
+        .ok_or("missing merged cell")?.range();
+    let original = &xml[merged];
+    let origin = original.replace(
+        r#"<w:gridSpan w:val="2"/>"#,
+        r#"<w:hMerge w:val="restart"/>"#,
+    );
+    assert_ne!(origin, original);
+    for (case, continuation, succeeds) in [
+        ("implicit", r#"<w:tc><w:tcPr><w:hMerge/></w:tcPr><w:p/></w:tc>"#, true),
+        ("explicit", r#"<w:tc><w:tcPr><w:hMerge w:val="continue"/></w:tcPr><w:p/></w:tc>"#, true),
+        ("invalid", r#"<w:tc><w:tcPr><w:hMerge w:val="unknown"/></w:tcPr><w:p/></w:tc>"#, false),
+        ("duplicate", r#"<w:tc><w:tcPr><w:hMerge/><w:hMerge/></w:tcPr><w:p/></w:tc>"#, false),
+        ("authored", r#"<w:tc><w:tcPr><w:hMerge/></w:tcPr><w:p><w:r><w:t>keep me</w:t></w:r></w:p></w:tc>"#, false),
+        ("vertical", r#"<w:tc><w:tcPr><w:hMerge/><w:vMerge w:val="restart"/></w:tcPr><w:p/></w:tc>"#, false),
+    ] {
+        let changed = root.join(format!("{case}.docx"));
+        rewrite_part(&good, &changed, "word/document.xml", |xml| {
+            xml.replacen(original, &format!("{origin}{continuation}"), 1)
+        })?;
+        let extracted = root.join(format!("{case}-extracted"));
+        let result = read_docx(&changed, &extracted);
+        if !succeeds {
+            assert!(result.is_err(), "{case} must refuse");
+            continue;
+        }
+        let imported = result?;
+        let Block::Table { rows, .. } = &imported.chapters[0].blocks[2] else {
+            return Err("missing imported merged table".into());
+        };
+        assert_eq!(rows[0].cells.len(), 2);
+        assert_eq!(rows[0].cells[0].grid_span, None);
+        assert_eq!(rows[0].cells[1].grid_span, Some(2));
+        let rendered = root.join(format!("{case}-rendered.docx"));
+        build_docx(&imported, &rendered, &BuildOptions {
+            assets_dir: extracted,
+            ..Default::default()
+        })?;
+        let rendered_xml = Package::open(&rendered)?.xml("word/document.xml")?;
+        assert!(rendered_xml.contains(r#"<w:gridSpan w:val="2"/>"#));
+        assert!(!rendered_xml.contains("w:hMerge"));
+    }
+    for (case, replacement) in [
+        ("orphan", origin.replace(r#"w:val="restart""#, r#"w:val="continue""#)),
+        ("qa-legacy", original.replace("</w:tcPr>", r#"<w:hMerge w:val="restart"/></w:tcPr>"#)),
+    ] {
+        let changed = root.join(format!("{case}.docx"));
+        rewrite_part(&good, &changed, "word/document.xml", |xml| {
+            xml.replacen(original, &replacement, 1)
+        })?;
+        if case == "orphan" {
+            assert!(read_docx(&changed, &root.join("orphan-extracted")).is_err());
+        } else {
+            assert!(check_docx(&changed, Some(&book))?.findings.iter().any(|f| f.code == "table-structure"));
+        }
+    }
     Ok(())
 }

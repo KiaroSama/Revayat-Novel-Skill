@@ -28,6 +28,20 @@ impl Intake<'_> {
                 grid_after,
             };
             let mut next = BTreeMap::new();
+            let mut horizontal_origin: Option<usize> = None;
+            // A horizontal group crossing a vertical merge cannot be represented
+            // safely without resolving both merge axes together.
+            let cells = || row.children().filter(|c| c.has_tag_name((W, "tc")));
+            let has_horizontal = cells().any(|c| {
+                child(c, W, "tcPr").and_then(|p| child(p, W, "hMerge")).is_some()
+            });
+            if has_horizontal && (!active.is_empty() || cells().any(|c| {
+                child(c, W, "tcPr").and_then(|p| child(p, W, "vMerge")).is_some()
+            })) {
+                return Err(OoxmlError::Unsupported(
+                    "combined horizontal and vertical cell merges".into(),
+                ));
+            }
             let mut col = grid_before;
             for cell in row.children().filter(|c| c.has_tag_name((W, "tc"))) {
                 let prop = child(cell, W, "tcPr");
@@ -39,6 +53,37 @@ impl Intake<'_> {
                     .filter(|n| *n <= 256 && span > 0)
                     .ok_or_else(|| OoxmlError::Limit("table columns".into()))?;
                 let blocks = self.blocks(cell, rels)?;
+                let mut horizontal = prop.into_iter().flat_map(|p| {
+                    p.children().filter(|c| c.has_tag_name((W, "hMerge")))
+                });
+                let merge = horizontal.next();
+                if horizontal.next().is_some() {
+                    return Err(OoxmlError::Package("duplicate horizontal merge".into()));
+                }
+                match merge.map(|m| m.attribute((W, "val")).unwrap_or("continue")) {
+                    Some("restart") => horizontal_origin = Some(output.cells.len()),
+                    Some("continue") => {
+                        let origin = horizontal_origin.ok_or_else(|| {
+                            OoxmlError::Package("horizontal span without a matching origin".into())
+                        })?;
+                        if blocks.iter().any(
+                            |b| !matches!(b, Block::Paragraph { runs, .. } if runs.is_empty()),
+                        ) {
+                            return Err(OoxmlError::Unsupported(
+                                "authored content in a merged continuation cell".into(),
+                            ));
+                        }
+                        let cell = &mut output.cells[origin];
+                        cell.grid_span = Some(
+                            cell.grid_span.unwrap_or(1).checked_add(span)
+                                .filter(|n| *n <= 256)
+                                .ok_or_else(|| OoxmlError::Limit("table columns".into()))?,
+                        );
+                        continue;
+                    }
+                    Some(_) => return Err(OoxmlError::Package("invalid horizontal merge".into())),
+                    None => horizontal_origin = None,
+                }
                 if let Some(v) = prop.and_then(|p| child(p, W, "vMerge")) {
                     if v.attribute((W, "val")) == Some("restart") {
                         next.insert(col - span, (rows.len(), output.cells.len(), span));
