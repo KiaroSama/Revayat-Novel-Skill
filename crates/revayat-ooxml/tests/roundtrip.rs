@@ -229,6 +229,37 @@ fn word_breaks_case() -> Result<(), Box<dyn std::error::Error>> {
         },
     )?;
     let original = r#"<w:br w:type="page"/>"#;
+    let restored = read_docx(&good, &temp.path().join("page-assets"))?;
+    assert!(
+        restored
+            .chapters
+            .iter()
+            .flat_map(|c| &c.blocks)
+            .any(|b| matches!(b, Block::PageBreak { .. }))
+    );
+    for (replacement, diagnostic) in [
+        (
+            r#"<w:br w:type="column"/>"#,
+            "column break in Word paragraph",
+        ),
+        (
+            r#"<w:br w:type="unknown"/>"#,
+            "unknown Word paragraph break type",
+        ),
+        (r#"<w:br w:type=""/>"#, "unknown Word paragraph break type"),
+    ] {
+        rewrite_part(&good, &mutated, "word/document.xml", |xml| {
+            assert!(xml.contains(original));
+            xml.replace(original, replacement)
+        })?;
+        let rejected_assets = temp.path().join("rejected-assets");
+        let error = read_docx(&mutated, &rejected_assets).unwrap_err();
+        assert!(!rejected_assets.exists());
+        assert!(
+            error.to_string().contains(diagnostic),
+            "{replacement}: {error}"
+        );
+    }
     for replacement in [r#"<w:br w:type="textWrapping"/>"#, "<w:cr/>"] {
         rewrite_part(&good, &mutated, "word/document.xml", |xml| {
             assert!(xml.contains(original));
@@ -285,6 +316,7 @@ fn word_breaks_control() -> Result<(), Box<dyn std::error::Error>> {
         })?;
         let report = check_docx(&soft, Some(&book))?;
         assert!(report.summary(None).ok, "{replacement}: {report:?}");
+        assert!(read_docx(&soft, &temp.path().join("soft-assets")).is_ok());
     }
     Ok(())
 }
