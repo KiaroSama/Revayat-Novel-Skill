@@ -14,7 +14,11 @@ endnotes. Explicit footnotes and untyped note targets use Word footnotes. An
 existing book retains the note placement already recorded in its IR. Ordinary links
 with duplicate IDs in different files are given distinct book-wide anchors.
 Images are emitted at their actual DOM position and stored by full content hash;
-equal basenames do not imply equal pictures. Bare text, nested lists and pre/code
+equal basenames do not imply equal pictures. For pageless EPUB and saved or
+imported HTML, raster images without authored width or height attributes are
+proportionally reduced, when needed, to fit the default page body without
+changing original bytes. Explicit dimensions stay authored; this is not CSS
+layout rendering or a guarantee for later custom page geometry. Bare text, nested lists and pre/code
 content are retained; source normalization never rewrites a literal span.
 
 `extract --source-lang` defaults to OPF language metadata for EPUB, and uses
