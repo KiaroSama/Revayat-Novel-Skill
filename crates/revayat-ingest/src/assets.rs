@@ -6,7 +6,7 @@ use std::{
 };
 
 use image::{ImageFormat, ImageReader};
-use revayat_core::{AssetRecord, Block, TextRun, sha256_bytes};
+use revayat_core::{AssetRecord, Block, PageGeometry, TextRun, sha256_bytes};
 use serde::Serialize;
 
 use crate::{
@@ -171,7 +171,37 @@ pub(crate) fn store_image(
     Ok(record)
 }
 
+/// Default placement for pageless books: preserve the raster, but constrain
+/// its display rectangle to the default body. Authored dimensions and fixed
+/// source pages use `natural_image_block` before their own placement logic.
 pub(crate) fn image_block(id: String, asset: AssetRecord, alt: &str) -> Block {
+    let (w, h) = (u64::from(asset.width_px), u64::from(asset.height_px));
+    let mut block = natural_image_block(id, asset, alt);
+    let page = PageGeometry::default();
+    const EMU_PER_TWIP: u64 = 635;
+    let max_width = u64::from(page.width_twips - page.margin_inner_twips - page.margin_outer_twips)
+        * EMU_PER_TWIP;
+    let max_height = u64::from(page.height_twips - page.margin_top_twips - page.margin_bottom_twips)
+        * EMU_PER_TWIP;
+    if let Block::Image {
+        width_emu,
+        height_emu,
+        ..
+    } = &mut block
+        && w > 0
+        && h > 0
+        && (*width_emu > max_width || *height_emu > max_height)
+    {
+        (*width_emu, *height_emu) = if w * max_height >= h * max_width {
+            (max_width, (h * max_width / w).max(1))
+        } else {
+            ((w * max_height / h).max(1), max_height)
+        };
+    }
+    block
+}
+
+pub(crate) fn natural_image_block(id: String, asset: AssetRecord, alt: &str) -> Block {
     Block::Image {
         id,
         asset_id: asset.id,

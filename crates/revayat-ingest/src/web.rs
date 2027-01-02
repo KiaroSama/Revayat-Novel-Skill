@@ -16,8 +16,8 @@ use url::{Host, Url};
 use crate::{
     IngestError,
     assets::{
-        MAX_IMAGE_BYTES, MAX_TEXT_BYTES, canonical_local, image_block, read_file, source_title,
-        store_image, uri_part, write_new,
+        MAX_IMAGE_BYTES, MAX_TEXT_BYTES, canonical_local, image_block, natural_image_block, read_file,
+        source_title, store_image, uri_part, write_new,
     },
     dom,
     error::{invalid, io},
@@ -97,7 +97,7 @@ fn chapter(
     index: u32,
     note_offset: usize,
     saved_file: bool,
-    mut image: impl FnMut(&str, &str, String) -> Result<Option<revayat_core::Block>, IngestError>,
+    mut image: impl FnMut(&str, &str, String, bool) -> Result<Option<revayat_core::Block>, IngestError>,
 ) -> Result<(Chapter, Vec<Footnote>, dom::Anchors), IngestError> {
     if html.len() as u64 > MAX_TEXT_BYTES {
         return Err(IngestError::Limit("HTML text size"));
@@ -304,38 +304,50 @@ fn remote_chapter(
 ) -> Result<(Chapter, Vec<Footnote>), IngestError> {
     let mut downloaded = BTreeMap::new();
     let mut total = 0;
-    let (chapter, notes, _) = chapter(html, base, "ch0001".into(), 1, 0, false, |src, alt, id| {
-        let (Some(base), Some(dir)) = (base, assets_dir) else {
-            return Ok(None);
-        };
-        if src.starts_with("data:") {
-            return Ok(None);
-        }
-        let url = base
-            .join(src)
-            .map_err(|_| IngestError::UnsafeUrl("invalid image source"))?;
-        let key = url.as_str().to_owned();
-        let asset = if let Some(prior) = downloaded.get(&key) {
-            AssetRecord::clone(prior)
-        } else {
-            if downloaded.len() >= 64 || total >= MAX_IMAGE_BYTES {
-                return Err(IngestError::Limit("HTML assets"));
+    let (chapter, notes, _) = chapter(
+        html,
+        base,
+        "ch0001".into(),
+        1,
+        0,
+        false,
+        |src, alt, id, authored_size| {
+            let (Some(base), Some(dir)) = (base, assets_dir) else {
+                return Ok(None);
+            };
+            if src.starts_with("data:") {
+                return Ok(None);
             }
-            let (_, _, bytes) = fetch(
-                url,
-                base,
-                image_hosts,
-                deadline,
-                MAX_IMAGE_BYTES - total,
-                true,
-            )?;
-            total += bytes.len() as u64;
-            let record = store_image(dir, assets, &bytes, true)?;
-            downloaded.insert(key, record.clone());
-            record
-        };
-        Ok(Some(image_block(id, asset, alt)))
-    })?;
+            let url = base
+                .join(src)
+                .map_err(|_| IngestError::UnsafeUrl("invalid image source"))?;
+            let key = url.as_str().to_owned();
+            let asset = if let Some(prior) = downloaded.get(&key) {
+                AssetRecord::clone(prior)
+            } else {
+                if downloaded.len() >= 64 || total >= MAX_IMAGE_BYTES {
+                    return Err(IngestError::Limit("HTML assets"));
+                }
+                let (_, _, bytes) = fetch(
+                    url,
+                    base,
+                    image_hosts,
+                    deadline,
+                    MAX_IMAGE_BYTES - total,
+                    true,
+                )?;
+                total += bytes.len() as u64;
+                let record = store_image(dir, assets, &bytes, true)?;
+                downloaded.insert(key, record.clone());
+                record
+            };
+            Ok(Some(if authored_size {
+                natural_image_block(id, asset, alt)
+            } else {
+                image_block(id, asset, alt)
+            }))
+        },
+    )?;
     Ok((chapter, notes))
 }
 
@@ -475,7 +487,7 @@ pub fn import_html_files(
             (index + 1) as u32,
             book.footnotes.len(),
             true,
-            |src, alt, id| {
+            |src, alt, id, authored_size| {
                 if Url::parse(src).is_ok() && !src.to_ascii_lowercase().starts_with("file:") {
                     return Ok(None);
                 }
@@ -493,11 +505,12 @@ pub fn import_html_files(
                 let dir = root.canonicalize().map_err(|e| io("resolve", root, e))?;
                 let image_path = canonical_local(&dir, &dir.join(parts.join("/")))?;
                 let bytes = read_file(&image_path, MAX_IMAGE_BYTES)?;
-                Ok(Some(image_block(
-                    id,
-                    store_image(assets_dir, &mut assets, &bytes, true)?,
-                    alt,
-                )))
+                let asset = store_image(assets_dir, &mut assets, &bytes, true)?;
+                Ok(Some(if authored_size {
+                    natural_image_block(id, asset, alt)
+                } else {
+                    image_block(id, asset, alt)
+                }))
             },
         )?;
         let directory = root

@@ -378,7 +378,7 @@ impl Anchors {
     }
 }
 
-impl<F: FnMut(&str, &str, String) -> Result<Option<Block>, IngestError>> Dom<'_, F> {
+impl<F: FnMut(&str, &str, String, bool) -> Result<Option<Block>, IngestError>> Dom<'_, F> {
     fn id(&mut self) -> String {
         self.counter += 1;
         format!("{}-b{:05}", self.prefix, self.counter)
@@ -597,7 +597,8 @@ impl<F: FnMut(&str, &str, String) -> Result<Option<Block>, IngestError>> Dom<'_,
                     let alt = el.attr("alt").unwrap_or("");
                     if let Some(src) = el.attr("src").filter(|s| !s.trim().is_empty()) {
                         let id = self.id();
-                        if let Some(mut image) = (self.image)(src, alt, id)? {
+                        let authored_size = el.attr("width").is_some() || el.attr("height").is_some();
+                        if let Some(mut image) = (self.image)(src, alt, id, authored_size)? {
                             place_image(el, &mut image)?;
                             self.flush(out, pending, level);
                             pending.mark(el);
@@ -671,7 +672,7 @@ pub(crate) fn blocks(
     root: ElementRef<'_>,
     prefix: &str,
     web: bool,
-    image: impl FnMut(&str, &str, String) -> Result<Option<Block>, IngestError>,
+    image: impl FnMut(&str, &str, String, bool) -> Result<Option<Block>, IngestError>,
 ) -> Result<Vec<Block>, IngestError> {
     blocks_with_anchors(root, prefix, web, &HashSet::new(), image).map(|(blocks, _)| blocks)
 }
@@ -681,7 +682,7 @@ pub(crate) fn blocks_with_anchors(
     prefix: &str,
     web: bool,
     note_ids: &HashSet<String>,
-    image: impl FnMut(&str, &str, String) -> Result<Option<Block>, IngestError>,
+    image: impl FnMut(&str, &str, String, bool) -> Result<Option<Block>, IngestError>,
 ) -> Result<(Vec<Block>, Anchors), IngestError> {
     let name = html_name(root);
     if !visible(root, web) || unsupported(name) {

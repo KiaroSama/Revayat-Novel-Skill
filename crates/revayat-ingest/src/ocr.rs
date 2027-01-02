@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     IngestError, PdfSourcePage,
     assets::{
-        MAX_IMAGE_BYTES, MAX_TEXT_BYTES, canonical_local, image_block, paragraph, plain_run,
+        MAX_IMAGE_BYTES, MAX_TEXT_BYTES, canonical_local, natural_image_block, paragraph, plain_run,
         read_file, source_title, store_image, write_new,
     },
     error::{invalid, io},
@@ -549,7 +549,7 @@ fn mineru_book(
                 html.root_element(),
                 &format!("{id}-table"),
                 false,
-                |_, _, _| Ok(None),
+                |_, _, _, _| Ok(None),
             )?);
         }
         if let Some(relative) = item.img_path.filter(|s| !s.is_empty()) {
@@ -564,7 +564,7 @@ fn mineru_book(
             let file = canonical_local(&root, &root.join(rel))?;
             let pixels = read_file(&file, MAX_IMAGE_BYTES)?;
             let asset = store_image(assets_dir, &mut assets, &pixels, true)?;
-            blocks.push(image_block(format!("{id}-image"), asset, ""));
+            blocks.push(natural_image_block(format!("{id}-image"), asset, ""));
         }
         for (j, caption) in item
             .img_caption

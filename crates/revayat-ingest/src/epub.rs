@@ -15,7 +15,10 @@ use zip::ZipArchive;
 
 use crate::{
     IngestError,
-    assets::{MAX_IMAGE_BYTES, MAX_TEXT_BYTES, image_block, source_title, store_image, uri_part},
+    assets::{
+        MAX_IMAGE_BYTES, MAX_TEXT_BYTES, image_block, natural_image_block, source_title, store_image,
+        uri_part,
+    },
     dom,
     error::{invalid, io},
 };
@@ -369,11 +372,15 @@ pub fn read_epub(path: &Path, assets_dir: &Path) -> Result<BookDocument, IngestE
     for (index, (chapter_path, primary)) in paths.into_iter().enumerate() {
         let raw = xml_bytes(&mut zip, chapter_path)?;
         let html = Html::parse_document(&raw);
-        let mut image = |src: &str, alt: &str, id| {
+        let mut image = |src: &str, alt: &str, id, authored_size| {
             let (image_path, _) = locator(chapter_path, src)?;
             let bytes = member(&mut zip, &image_path, MAX_IMAGE_BYTES)?;
             let asset = store_image(assets_dir, &mut assets, &bytes, true)?;
-            Ok(Some(image_block(id, asset, alt)))
+            Ok(Some(if authored_size {
+                natural_image_block(id, asset, alt)
+            } else {
+                image_block(id, asset, alt)
+            }))
         };
         let chapter_id = if primary {
             primary_index += 1;
