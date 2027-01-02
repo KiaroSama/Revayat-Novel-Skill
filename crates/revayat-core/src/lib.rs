@@ -52,6 +52,7 @@ pub use runstate::{
     MAX_REPAIR_ATTEMPTS, PageRecord, PageState, RepairAttempt, RepairEpisode, RepairLedger,
     RepairRefusal, RunState, SignoffState, StageRecord, StageStatus, TranslationStage,
 };
+pub use sections::SectionVerticalAlignment;
 pub use segments::{
     SegmentRecord, base_of, coverage_problems, cut_points, index_of, owners, rejoin, segment_id,
     segments_by_owner, source_separators, split_text,

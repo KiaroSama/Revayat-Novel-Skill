@@ -147,6 +147,7 @@ pub(crate) fn read(
     }
     result.furniture = furniture::read(package, rels, n)?;
     page.validate()?;
+    result.vertical_alignment = read_vertical_alignment(n)?;
     Ok(result)
 }
 
@@ -188,6 +189,7 @@ pub(crate) fn xml(section: &DocumentSection, references: &str) -> String {
     } else {
         "portrait"
     };
+    let alignment = vertical_alignment_xml(section.vertical_alignment);
     let kind = match section.kind {
         SectionKind::NextPage => "nextPage",
         SectionKind::Continuous => "continuous",
@@ -204,7 +206,7 @@ pub(crate) fn xml(section: &DocumentSection, references: &str) -> String {
         )
     });
     format!(
-        r#"<w:sectPr>{references}<w:type w:val="{kind}"/><w:pgSz w:w="{}" w:h="{}" w:orient="{orientation}"/><w:pgMar w:top="{}" w:right="{}" w:bottom="{}" w:left="{}" w:header="{}" w:footer="{}" w:gutter="{}"/>{page_numbering}{columns}<w:bidi/></w:sectPr>"#,
+        r#"<w:sectPr>{references}<w:type w:val="{kind}"/><w:pgSz w:w="{}" w:h="{}" w:orient="{orientation}"/><w:pgMar w:top="{}" w:right="{}" w:bottom="{}" w:left="{}" w:header="{}" w:footer="{}" w:gutter="{}"/>{page_numbering}{columns}{alignment}<w:bidi/></w:sectPr>"#,
         g.width_twips,
         g.height_twips,
         g.margin_top_twips,
@@ -330,4 +332,52 @@ pub(crate) fn boundary(body: &mut String, start: usize, properties: &str) {
     } else {
         body.push_str(&format!(r#"<w:p><w:pPr><w:pStyle w:val="RevayatSectionBoundary"/><w:bidi/>{properties}</w:pPr></w:p>"#));
     }
+}
+
+fn read_vertical_alignment(
+    section: Node<'_, '_>,
+) -> Result<Option<revayat_core::SectionVerticalAlignment>, OoxmlError> {
+    use revayat_core::SectionVerticalAlignment;
+
+    let mut alignments = section.children().filter(|n| n.has_tag_name((W, "vAlign")));
+    let Some(alignment) = alignments.next() else {
+        return Ok(None);
+    };
+    if alignments.next().is_some()
+        || alignment
+            .attributes()
+            .any(|attribute| attribute.namespace() != Some(W) || attribute.name() != "val")
+        || alignment.children().any(|child| {
+            child.is_element() || child.text().is_some_and(|text| !text.trim().is_empty())
+        })
+    {
+        return Err(OoxmlError::Unsupported(
+            "malformed section vertical alignment".into(),
+        ));
+    }
+    let value = match required(alignment, Some(W), "val")? {
+        "top" => SectionVerticalAlignment::Top,
+        "center" => SectionVerticalAlignment::Center,
+        "both" => SectionVerticalAlignment::Both,
+        "bottom" => SectionVerticalAlignment::Bottom,
+        _ => {
+            return Err(OoxmlError::Unsupported(
+                "invalid section vertical alignment".into(),
+            ));
+        }
+    };
+    Ok(Some(value))
+}
+
+fn vertical_alignment_xml(alignment: Option<revayat_core::SectionVerticalAlignment>) -> String {
+    use revayat_core::SectionVerticalAlignment;
+
+    let value = match alignment {
+        Some(SectionVerticalAlignment::Top) => "top",
+        Some(SectionVerticalAlignment::Center) => "center",
+        Some(SectionVerticalAlignment::Both) => "both",
+        Some(SectionVerticalAlignment::Bottom) => "bottom",
+        None => return String::new(),
+    };
+    format!(r#"<w:vAlign w:val="{value}"/>"#)
 }

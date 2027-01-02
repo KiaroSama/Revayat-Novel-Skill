@@ -414,3 +414,120 @@ fn explicit_page_break_survives_non_page_section_transitions()
     }
     Ok(())
 }
+
+#[test]
+fn section_vertical_alignment_is_imported_emitted_and_checked()
+-> Result<(), Box<dyn std::error::Error>> {
+    use revayat_core::SectionVerticalAlignment;
+
+    let historical = concat!(
+        "{\"index\":0,\"end\":0,\"geometry\":{",
+        "\"width_twips\":9354,\"height_twips\":13323,",
+        "\"margin_top_twips\":1240,\"margin_bottom_twips\":1240,",
+        "\"margin_inner_twips\":1240,\"margin_outer_twips\":1000,",
+        "\"orientation\":\"portrait\"},\"kind\":\"nextPage\",",
+        "\"header_distance\":720,\"footer_distance\":720,\"gutter\":0,",
+        "\"furniture\":{\"header\":null,\"footer\":null,",
+        "\"header_page\":false,\"footer_page\":false}}"
+    );
+    let default: DocumentSection = serde_json::from_str(historical)?;
+    assert_eq!(default, DocumentSection::default());
+    assert_eq!(serde_json::to_string(&default)?, historical);
+
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("plain.docx");
+    let mut book = BookDocument::new(SourceFormat::Docx, sha256_bytes(b"title page"), "", "fa");
+    book.chapters.push(Chapter {
+        id: "title".into(),
+        index: 1,
+        blocks: vec![paragraph("title-content", vec![run("Synthetic title")])],
+        ..Default::default()
+    });
+    book.sections.push(DocumentSection {
+        end: 1,
+        ..Default::default()
+    });
+    let options = BuildOptions {
+        toc: false,
+        ..Default::default()
+    };
+    build_docx(&book, &source, &options)?;
+    assert!(
+        !Package::open(&source)?
+            .xml("word/document.xml")?
+            .contains("w:vAlign")
+    );
+    let plain = read_docx(&source, &dir.path().join("plain"))?;
+    assert_eq!(plain.sections[0].vertical_alignment, None);
+    assert!(check_docx(&source, Some(&book))?.summary(None).ok);
+
+    let insert = |xml: String, alignment: &str| {
+        xml.replace(
+            "<w:bidi/></w:sectPr>",
+            &format!("{alignment}<w:bidi/></w:sectPr>"),
+        )
+    };
+    for (value, alignment) in [
+        ("center", SectionVerticalAlignment::Center),
+        ("bottom", SectionVerticalAlignment::Bottom),
+        ("both", SectionVerticalAlignment::Both),
+        ("top", SectionVerticalAlignment::Top),
+    ] {
+        let authored = dir.path().join(format!("authored-{value}.docx"));
+        let rebuilt = dir.path().join(format!("rebuilt-{value}.docx"));
+        let changed = dir.path().join(format!("changed-{value}.docx"));
+        let tag = format!(r#"<w:vAlign w:val="{value}"/>"#);
+        rewrite_part(&source, &authored, "word/document.xml", |xml| {
+            insert(xml, &tag)
+        })?;
+        let imported = read_docx(&authored, &dir.path().join(format!("import-{value}")))?;
+        assert_eq!(imported.sections[0].vertical_alignment, Some(alignment));
+        let serialized = imported.to_json()?;
+        assert_eq!(
+            BookDocument::from_json(&serialized)?.sections,
+            imported.sections
+        );
+        build_docx(&imported, &rebuilt, &options)?;
+        let xml = Package::open(&rebuilt)?.xml("word/document.xml")?;
+        assert!(xml.contains(&format!("{tag}<w:bidi/></w:sectPr>")));
+        assert!(check_docx(&rebuilt, Some(&imported))?.summary(None).ok);
+        let roundtrip = read_docx(&rebuilt, &dir.path().join(format!("roundtrip-{value}")))?;
+        assert_eq!(roundtrip.sections, imported.sections);
+        for replacement in [
+            "",
+            if value == "center" {
+                r#"<w:vAlign w:val="top"/>"#
+            } else {
+                r#"<w:vAlign w:val="center"/>"#
+            },
+        ] {
+            rewrite_part(&rebuilt, &changed, "word/document.xml", |xml| {
+                xml.replace(&tag, replacement)
+            })?;
+            assert!(!check_docx(&changed, Some(&imported))?.summary(None).ok);
+        }
+    }
+
+    for (index, invalid) in [
+        r#"<w:vAlign/>"#,
+        r#"<w:vAlign w:val=""/>"#,
+        r#"<w:vAlign w:val="middle"/>"#,
+        r#"<w:vAlign w:val="center"/><w:vAlign w:val="center"/>"#,
+        r#"<w:vAlign val="center"/>"#,
+        r#"<w:vAlign w:val="center" w:extra="unsupported"/>"#,
+        r#"<w:vAlign w:val="center"><w:foo/></w:vAlign>"#,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let changed = dir.path().join(format!("invalid-{index}.docx"));
+        rewrite_part(&source, &changed, "word/document.xml", |xml| {
+            insert(xml, invalid)
+        })?;
+        assert!(
+            read_docx(&changed, &dir.path().join(format!("invalid-{index}"))).is_err(),
+            "{invalid}"
+        );
+    }
+    Ok(())
+}
