@@ -292,6 +292,7 @@ mod index_tests {
             index: 1,
             blocks: (0..20)
                 .map(|index| Block::Heading {
+                    page_break_before: None,
                     id: format!("unit{index:02}"),
                     level: 1,
                     runs: vec![TextRun {

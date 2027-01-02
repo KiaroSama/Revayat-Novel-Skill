@@ -195,6 +195,9 @@ fn read_part(root: Node<'_, '_>, part: &str) -> Result<Contents, OoxmlError> {
         if !paragraph.has_tag_name((W, "p")) {
             return Err(unsupported(part, paragraph.tag_name().name()));
         }
+        if crate::reader::page_break_before(paragraph)?.is_some() {
+            return Err(unsupported(part, "unrepresented pageBreakBefore"));
+        }
         if index > 0 {
             contents.text("\n", part)?;
         }

@@ -16,6 +16,7 @@ fn fixture() -> BookDocument {
         .into_iter()
         .enumerate()
         .map(|(i, text)| Block::Paragraph {
+            page_break_before: None,
             id: format!("b{i}"),
             runs: vec![TextRun {
                 text: text.into(),
@@ -249,6 +250,10 @@ fn intake_refuses_furniture_that_cannot_roundtrip_and_qa_detects_changed_text() 
             r#"<w:r><w:fldChar w:fldCharType="begin"/><w:instrText>PAGE</w:instrText></w:r>"#,
         ),
         ("unsupported", r#"<w:r><w:drawing/></w:r>"#),
+        (
+            "paragraph-pagination",
+            r#"<w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>text</w:t></w:r>"#,
+        ),
     ] {
         let changed = dir.path().join(format!("{name}.docx"));
         replace_xml(&original, &changed, "word/footer1.xml", |_| {

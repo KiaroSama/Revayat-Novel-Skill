@@ -67,6 +67,7 @@ fn font_profile_reviews_require_current_rendered_faces_and_human_glyph_checks()
         id: "chapter".into(),
         index: 1,
         blocks: vec![Block::Paragraph {
+            page_break_before: None,
             id: "body".into(),
             runs: vec![TextRun {
                 text: "Synthetic page".into(),

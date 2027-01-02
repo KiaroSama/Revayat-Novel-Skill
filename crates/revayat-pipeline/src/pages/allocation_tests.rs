@@ -20,6 +20,7 @@ fn page_allocation_counts_only_owned_blocks() -> Result<(), Box<dyn std::error::
                 });
             }
             blocks.push(Block::Heading {
+                page_break_before: None,
                 id: format!("heading{index}"),
                 level: 1,
                 runs: vec![TextRun {

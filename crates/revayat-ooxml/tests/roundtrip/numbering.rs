@@ -32,6 +32,7 @@ fn source_book(
     let (mut book, _) = fixture(assets)?;
     for (index, style) in styles.iter().enumerate() {
         book.chapters[0].blocks.push(Block::Paragraph {
+            page_break_before: None,
             id: format!("native-list-{index}"),
             runs: vec![run("numbered text")],
             style: Some(style.paragraph_style()),

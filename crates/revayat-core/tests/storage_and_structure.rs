@@ -296,6 +296,7 @@ fn book_with_nested_table() -> BookDocument {
         rows: vec![TableRow {
             cells: vec![TableCell {
                 blocks: vec![Block::Paragraph {
+                    page_break_before: None,
                     id: "blank".into(),
                     runs: vec![],
                     style: None,

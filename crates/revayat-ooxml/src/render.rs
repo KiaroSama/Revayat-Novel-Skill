@@ -115,16 +115,22 @@ impl<'a> Renderer<'a> {
                     id, runs, style, ..
                 } => {
                     let text = self.runs_with_role(runs, rels, role)?;
-                    let properties = style
-                        .as_deref()
-                        .map_or_else(String::new, |name| self.numbering.properties(name));
+                    let mut properties = page_break_property(block.page_break_before()).to_owned();
+                    if let Some(name) = style.as_deref() {
+                        properties.push_str(&self.numbering.properties(name));
+                    }
                     let text = self.bookmarked(id, &text);
                     out.push_str(&self.aligned(&text, style.as_deref(), &properties, role));
                 }
-                Block::Heading { id, level, runs } => {
+                Block::Heading { id, level, runs, .. } => {
                     let text = self.runs_with_role(runs, rels, role)?;
                     let text = self.bookmarked(id, &text);
-                    out.push_str(&self.aligned(&text, Some(&format!("Heading{level}")), "", role));
+                    out.push_str(&self.aligned(
+                        &text,
+                        Some(&format!("Heading{level}")),
+                        page_break_property(block.page_break_before()),
+                        role,
+                    ));
                 }
                 Block::Table { rows, .. } => self.table(out, rows, rels)?,
                 Block::Image {
@@ -508,6 +514,14 @@ fn literal_run(text: &str) -> String {
 
 pub(crate) fn paragraph(payload: &str, style: Option<&str>) -> String {
     styled_paragraph(payload, style, "", "start")
+}
+
+fn page_break_property(value: Option<bool>) -> &'static str {
+    match value {
+        Some(true) => r#"<w:pageBreakBefore w:val="1"/>"#,
+        Some(false) => r#"<w:pageBreakBefore w:val="0"/>"#,
+        None => "",
+    }
 }
 
 fn styled_paragraph(

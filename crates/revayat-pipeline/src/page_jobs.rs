@@ -418,6 +418,7 @@ mod tests {
 
     fn text(id: &str, contents: &str, note: Option<&str>) -> Block {
         Block::Paragraph {
+            page_break_before: None,
             id: id.into(),
             runs: vec![TextRun {
                 text: contents.into(),

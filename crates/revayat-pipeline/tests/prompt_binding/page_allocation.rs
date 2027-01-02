@@ -24,6 +24,7 @@ fn mixed_pages() -> BookDocument {
         .blocks
         .push(Block::PageBreak { id: "break".into() });
     book.chapters[0].blocks.push(Block::Paragraph {
+        page_break_before: None,
         id: "later-paragraph".into(),
         runs: vec![TextRun {
             text: "Another original paragraph.".into(),
@@ -59,6 +60,7 @@ fn mixed_pages() -> BookDocument {
         origin_chapter: Some("ch1".into()),
         anchor_block: Some("later-paragraph".into()),
         blocks: vec![Block::Paragraph {
+            page_break_before: None,
             id: "note-body".into(),
             runs: vec![TextRun {
                 text: "An author note.".into(),

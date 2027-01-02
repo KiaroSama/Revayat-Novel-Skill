@@ -8,7 +8,7 @@ use crate::{
     lists::NativeNumbering,
     opc::{R, Relationship, RunStyles, W, child, text_of},
     profile::{FontProfile, FontRole, ProfileRun},
-    reader::{measure, on},
+    reader::{measure, on, page_break_before},
     render::{bookmark, safe_hyperlink},
     table::{row_cant_split, row_offsets},
 };
@@ -34,6 +34,7 @@ pub(super) fn compare_text_blocks<'a>(
         caption: Option<String>,
         keep_next: bool,
         layout_breaks: Vec<&'a str>,
+        page_break_before: Option<bool>,
         numbering: Option<ListStyle>,
         runs: RunEvidence,
         alignment: Option<String>,
@@ -45,6 +46,7 @@ pub(super) fn compare_text_blocks<'a>(
                 && self.style == other.style
                 && self.caption == other.caption
                 && self.layout_breaks == other.layout_breaks
+                && self.page_break_before == other.page_break_before
                 && self.numbering == other.numbering
         }
     }
@@ -125,6 +127,7 @@ pub(super) fn compare_text_blocks<'a>(
                 }
                 .to_owned()
             }),
+            page_break_before: block.page_break_before(),
             layout_breaks: if matches!(block, Block::PageBreak { .. }) {
                 vec!["page"]
             } else {
@@ -140,7 +143,18 @@ pub(super) fn compare_text_blocks<'a>(
         .descendants()
         .filter(|node| node.has_tag_name((W, "p")))
     {
-        if child(p, W, "bookmarkStart").is_some() || text_of(p).is_empty() {
+        if child(p, W, "bookmarkStart").is_some() {
+            continue;
+        }
+        if !matches!(page_break_before(p), Ok(None)) {
+            problem(
+                report,
+                "publication-text",
+                part,
+                "unexpected pageBreakBefore outside a published block",
+            );
+        }
+        if text_of(p).is_empty() {
             continue;
         }
         let style = paragraph_style(p);
@@ -190,6 +204,13 @@ pub(super) fn compare_text_blocks<'a>(
                 );
             }
             let name = name?;
+            let direct_break = match page_break_before(p) {
+                Ok(value) => value,
+                Err(error) => {
+                    problem(report, "publication-text", name, error.to_string());
+                    None
+                }
+            };
             let caption = p.next_sibling_element().filter(|&node| {
                 paragraph_style(node) == Some("Caption")
                     && child(node, W, "bookmarkStart").is_none()
@@ -205,6 +226,7 @@ pub(super) fn compare_text_blocks<'a>(
                     caption: None,
                     keep_next: false,
                     layout_breaks: vec!["page"],
+                    page_break_before: direct_break,
                     numbering,
                     runs: RunEvidence::default(),
                     alignment: context
@@ -231,6 +253,7 @@ pub(super) fn compare_text_blocks<'a>(
                 alignment: context
                     .profile
                     .and_then(|_| alignment(caption.unwrap_or(p)).map(str::to_owned)),
+                page_break_before: direct_break,
                 layout_breaks: p
                     .descendants()
                     .chain(caption.into_iter().flat_map(|node| node.descendants()))
@@ -247,7 +270,7 @@ pub(super) fn compare_text_blocks<'a>(
         .find(|(expected, actual)| !expected.text_matches(actual))
     {
         let detail = if expected.anchor == actual.anchor {
-            "published text, controls, numbering, or paragraph style differ from Book IR"
+            "published text, controls, pagination, numbering, or paragraph style differ from Book IR"
         } else {
             "published block order differs from Book IR"
         };

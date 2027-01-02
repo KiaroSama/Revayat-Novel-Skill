@@ -145,6 +145,28 @@ pub(crate) fn on(n: Node<'_, '_>) -> bool {
     !matches!(n.attribute((W, "val")), Some("0" | "false" | "off"))
 }
 
+/// Preserve direct paragraph pagination rather than infer effective style inheritance.
+pub(crate) fn page_break_before(n: Node<'_, '_>) -> Result<Option<bool>, OoxmlError> {
+    let mut properties = n
+        .children()
+        .filter(|p| p.has_tag_name((W, "pPr")))
+        .flat_map(|p| {
+            p.children()
+                .filter(|v| v.has_tag_name((W, "pageBreakBefore")))
+        });
+    let Some(property) = properties.next() else {
+        return Ok(None);
+    };
+    if properties.next().is_some() {
+        return Err(OoxmlError::Unsupported("duplicate pageBreakBefore".into()));
+    }
+    match property.attribute((W, "val")) {
+        None | Some("1" | "true" | "on") => Ok(Some(true)),
+        Some("0" | "false" | "off") => Ok(Some(false)),
+        Some(_) => Err(OoxmlError::Unsupported("invalid pageBreakBefore value".into())),
+    }
+}
+
 fn metadata(pkg: &mut Package, path: &Path) -> Result<(String, String), OoxmlError> {
     const DC: &str = "http://purl.org/dc/elements/1.1/";
     let default = || {
@@ -371,6 +393,17 @@ impl Intake<'_> {
         out: &mut Vec<Block>,
     ) -> Result<(), OoxmlError> {
         let ppr = child(n, W, "pPr");
+        let page_break_before = page_break_before(n)?;
+        let require_no_page_break = || {
+            if page_break_before.is_some() {
+                Err(OoxmlError::Unsupported(format!(
+                    "pageBreakBefore on unrepresented or split paragraph {}",
+                    block_id(n, 0)
+                )))
+            } else {
+                Ok(())
+            }
+        };
         let style = ppr
             .and_then(|p| child(p, W, "pStyle"))
             .and_then(|p| p.attribute((W, "val")));
@@ -403,6 +436,7 @@ impl Intake<'_> {
                     || v.has_tag_name((W, "bookmarkEnd"))
             })
         {
+            require_no_page_break()?;
             if style == Some("RevayatSectionPage") {
                 out.push(Block::PageBreak { id: block_id(n, 0) });
             }
@@ -415,6 +449,7 @@ impl Intake<'_> {
                     ..Default::default()
                 }])
         {
+            require_no_page_break()?;
             return Ok(());
         }
         if (style == Some("RevayatTOC")
@@ -427,9 +462,11 @@ impl Intake<'_> {
             if native_list.is_some() {
                 return Err(numbering_context());
             }
+            require_no_page_break()?;
             return Ok(());
         }
         if style == Some("RevayatSceneBreak") && text_of(n) == "***" {
+            require_no_page_break()?;
             out.push(Block::SceneBreak { id: block_id(n, 0) });
             return Ok(());
         }
@@ -452,6 +489,7 @@ impl Intake<'_> {
             && let Some(Block::Image { caption, .. }) = out.last_mut()
             && caption.is_empty()
         {
+            require_no_page_break()?;
             for run in content {
                 for e in self.events(run, rels)? {
                     if let Event::Text(t) = e {
@@ -488,7 +526,12 @@ impl Intake<'_> {
                 sequence.set(sequence.get() + 1);
                 let runs = std::mem::take(runs);
                 if let Some(level) = level {
-                    out.push(Block::Heading { id, level, runs });
+                    out.push(Block::Heading {
+                        id,
+                        level,
+                        runs,
+                        page_break_before,
+                    });
                 } else {
                     let align = ppr
                         .and_then(|p| child(p, W, "jc"))
@@ -500,6 +543,7 @@ impl Intake<'_> {
                         style: style.map(str::to_owned),
                         align,
                         rtl: ppr.and_then(|p| child(p, W, "bidi")).is_some_and(on),
+                        page_break_before,
                     });
                 }
             }
@@ -510,6 +554,7 @@ impl Intake<'_> {
                 match event {
                     Event::Text(t) => runs.push(t),
                     Event::Image(m) => {
+                        require_no_page_break()?;
                         if native_list.is_some() {
                             return Err(numbering_context());
                         }
@@ -518,6 +563,7 @@ impl Intake<'_> {
                         sequence.set(sequence.get() + 1);
                     }
                     Event::Break => {
+                        require_no_page_break()?;
                         if native_list.is_some() {
                             return Err(numbering_context());
                         }
@@ -534,6 +580,9 @@ impl Intake<'_> {
             .descendants()
             .any(|a| a.has_tag_name((W, "footnoteRef")) || a.has_tag_name((W, "endnoteRef")));
         flush(out, &mut runs, !recognizable && !marker);
+        if sequence.get() == 0 {
+            require_no_page_break()?;
+        }
         Ok(())
     }
 

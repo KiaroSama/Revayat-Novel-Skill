@@ -460,6 +460,7 @@ fn append_blocks(chapter: &mut Chapter, content: Vec<Content>, page: usize) {
                 } else {
                     chapter.blocks.push(if is_heading {
                         Block::Heading {
+                            page_break_before: None,
                             id,
                             level: 2,
                             runs: line_runs,

@@ -173,6 +173,7 @@ impl Workspace {
                 title: format!("Chapter {index}"),
                 index,
                 blocks: vec![Block::Paragraph {
+                    page_break_before: None,
                     id: format!("b{index}"),
                     style: None,
                     align: None,

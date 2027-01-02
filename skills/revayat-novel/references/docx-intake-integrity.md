@@ -24,6 +24,15 @@ unknown break type is refused rather than silently moved to the wrong column.
 Preserving native column breaks requires a separate structural IR, writer and
 publication QA capability; this refusal is not column-break support.
 
+For ordinary text paragraphs and headings, preserve a directly authored
+`w:pageBreakBefore` as optional Book IR `page_break_before`. Explicit true and
+false remain distinct from omission; this does not resolve inherited style
+pagination. Publish the direct paragraph property rather than invent a page-break
+run, and compare it with the approved IR even without a font profile. A direct
+property on an image, split structural paragraph, generated caption, empty
+merged continuation, or header/footer that cannot represent it is an explicit
+unsupported-layout refusal.
+
 ## Authored structure without prose
 
 A `Block::Table` sits among the chapter's ordered blocks, or within the

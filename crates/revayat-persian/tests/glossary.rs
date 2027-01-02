@@ -662,6 +662,7 @@ fn chapter_lookup_maps_visible_table_cells_and_note_bodies_to_their_chapter()
         sha256_bytes,
     };
     let text = |id: &str, text: &str, note: Option<&str>| Block::Paragraph {
+        page_break_before: None,
         id: id.into(),
         runs: vec![TextRun {
             text: text.into(),

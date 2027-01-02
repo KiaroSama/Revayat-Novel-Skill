@@ -396,7 +396,12 @@ impl<F: FnMut(&str, &str, String, bool) -> Result<Option<Block>, IngestError>> D
         let id = self.id();
         self.anchors.attach(pending, &id);
         out.push(if let Some(level) = level {
-            Block::Heading { id, level, runs }
+            Block::Heading {
+                id,
+                level,
+                runs,
+                page_break_before: None,
+            }
         } else {
             let mut result = paragraph(id, runs);
             if let Block::Paragraph { style, .. } = &mut result {

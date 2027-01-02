@@ -16,6 +16,7 @@ fn book_typography_visits_cells_and_keeps_run_styles_and_links()
             rows: vec![TableRow {
                 cells: vec![TableCell {
                     blocks: vec![Block::Paragraph {
+                        page_break_before: None,
                         id: "cell-text".into(),
                         style: None,
                         align: None,
@@ -118,6 +119,7 @@ fn literal_runs_case() -> Result<(), Box<dyn std::error::Error>> {
                 rows: vec![TableRow {
                     cells: vec![TableCell {
                         blocks: vec![Block::Paragraph {
+                            page_break_before: None,
                             id: id.clone(),
                             style: None,
                             align: None,
@@ -164,6 +166,7 @@ fn literal_runs_control() -> Result<(), Box<dyn std::error::Error>> {
             id: "c1".into(),
             title: "خانه".into(),
             blocks: vec![Block::Paragraph {
+                page_break_before: None,
                 id: "p1".into(),
                 style: None,
                 align: None,
@@ -188,6 +191,7 @@ fn literal_runs_control() -> Result<(), Box<dyn std::error::Error>> {
 
 fn paragraph(id: &str, runs: Vec<TextRun>) -> Block {
     Block::Paragraph {
+        page_break_before: None,
         id: id.into(),
         runs,
         style: None,
