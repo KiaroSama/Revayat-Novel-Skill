@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.8.0
+
+- Bundle native `persian`, `persian-writing`, `avoid-ai-writing`, and `ux-writing` skills with full MIT licenses and pinned upstream sources; require all four guides during translation, resume, independent review, and prose edits (7 skills total).
+- Merge 17 intake, layout, table, section, illustration, and scan fixes (#41 through #57), covering EPUB covers, facing-page margins, equal-width columns, section page numbering and vertical alignment, table row page-break controls, legacy horizontal merges, direct paragraph page breaks, captioned image grouping, non-regular file rejection, and visible scan color coverage.
+- Upgrade the toolchain and workflows to Rust 1.101.0 and `zizmor-action` v0.10.0, format `.hermes-plugin/plugin.yaml` as standard YAML, add `deny.toml` for license and advisory checks, and keep all 15 host manifests synchronized at 3.8.0.
+- Cache compiled idiom and glossary `RegexSet` banks across `persian-lookup` calls, replace repeated worksheet Markdown rendering during chunk budgeting with a zero-allocation byte, character, and word counter, and streamline Arabic-letter and kashida normalization passes in `persian-lint`.
+- The [naga advisory](https://security.snyk.io/vuln/SNYK-RUST-NAGA-7251687) remains open on Snyk with no fixed version. Locked `naga` and `wgpu` 31.0.1 fall outside the [NIST affected range](https://nvd.nist.gov/vuln/detail/CVE-2024-36761) (`< 25.0.0`), and GPU mode runs only the embedded `scan.wgsl` shader.
+
 ## 3.7.0
 
 - Use `clean-scan batch` to survey, clean or preview folders and individual scans in one invocation. The GPU initializes once when selected. CPU remains the default.

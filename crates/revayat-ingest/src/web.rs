@@ -16,8 +16,8 @@ use url::{Host, Url};
 use crate::{
     IngestError,
     assets::{
-        MAX_IMAGE_BYTES, MAX_TEXT_BYTES, canonical_local, image_block, natural_image_block, read_file,
-        source_title, store_image, uri_part, write_new,
+        MAX_IMAGE_BYTES, MAX_TEXT_BYTES, canonical_local, image_block, natural_image_block,
+        read_file, source_title, store_image, uri_part, write_new,
     },
     dom,
     error::{invalid, io},

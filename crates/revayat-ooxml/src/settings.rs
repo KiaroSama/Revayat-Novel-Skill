@@ -74,7 +74,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mirror_margin_settings_parse_only_the_exact_word_element() {
+    fn mirror_margin_settings_parse_only_the_exact_word_element() -> Result<(), OoxmlError> {
         let parse = |inner: &str| {
             parse_mirror_margins(
                 &format!(r#"<w:settings xmlns:w="{W}" xmlns:f="urn:foreign">{inner}</w:settings>"#),
@@ -82,7 +82,7 @@ mod tests {
             )
         };
         for item in ["", r#"<f:mirrorMargins/>"#, "<w:embedTrueTypeFonts/>"] {
-            assert!(!parse(item).unwrap(), "{item}");
+            assert!(!parse(item)?, "{item}");
         }
         for item in [
             "<w:mirrorMargins/>",
@@ -90,10 +90,10 @@ mod tests {
             r#"<w:mirrorMargins w:val="true"/>"#,
             r#"<w:mirrorMargins w:val="1"/>"#,
         ] {
-            assert!(parse(item).unwrap(), "{item}");
+            assert!(parse(item)?, "{item}");
         }
         for value in ["off", "false", "0"] {
-            assert!(!parse(&format!(r#"<w:mirrorMargins w:val="{value}"/>"#)).unwrap());
+            assert!(!parse(&format!(r#"<w:mirrorMargins w:val="{value}"/>"#))?);
         }
         for item in [
             r#"<w:mirrorMargins w:val="maybe"/>"#,
@@ -106,23 +106,30 @@ mod tests {
             assert!(parse(item).is_err(), "{item}");
         }
         assert!(parse_mirror_margins("<settings/>", "invalid").is_err());
+        Ok(())
     }
 
     #[test]
     fn settings_emission_keeps_font_embedding_and_mirror_order() {
         assert!(xml(false, false).is_none());
         assert_eq!(
-            xml(false, true).unwrap(),
-            format!(r#"<w:settings xmlns:w="{W}"><w:embedTrueTypeFonts/></w:settings>"#)
+            xml(false, true).as_deref(),
+            Some(
+                format!(r#"<w:settings xmlns:w="{W}"><w:embedTrueTypeFonts/></w:settings>"#)
+                    .as_str()
+            )
         );
         assert_eq!(
-            xml(true, false).unwrap(),
-            format!(r#"<w:settings xmlns:w="{W}"><w:mirrorMargins/></w:settings>"#)
+            xml(true, false).as_deref(),
+            Some(format!(r#"<w:settings xmlns:w="{W}"><w:mirrorMargins/></w:settings>"#).as_str())
         );
         assert_eq!(
-            xml(true, true).unwrap(),
-            format!(
-                r#"<w:settings xmlns:w="{W}"><w:embedTrueTypeFonts/><w:mirrorMargins/></w:settings>"#
+            xml(true, true).as_deref(),
+            Some(
+                format!(
+                    r#"<w:settings xmlns:w="{W}"><w:embedTrueTypeFonts/><w:mirrorMargins/></w:settings>"#
+                )
+                .as_str()
             )
         );
     }

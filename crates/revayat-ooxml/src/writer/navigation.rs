@@ -75,7 +75,9 @@ pub(crate) fn title_key(title: &str) -> String {
 fn headings(blocks: &[Block], entries: &mut Vec<(String, String)>) {
     for block in blocks {
         match block {
-            Block::Heading { id, level, runs, .. } if *level <= 3 => {
+            Block::Heading {
+                id, level, runs, ..
+            } if *level <= 3 => {
                 entries.push((
                     bookmark(id),
                     runs.iter().map(|run| run.text.as_str()).collect(),

@@ -1,4 +1,4 @@
-FROM rust:1.100.1-slim-bookworm AS builder
+FROM rust:1.101.0-slim-bookworm AS builder
 WORKDIR /build
 RUN apt-get update && apt-get install -y --no-install-recommends cmake g++ make && rm -rf /var/lib/apt/lists/*
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./

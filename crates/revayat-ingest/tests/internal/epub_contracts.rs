@@ -138,7 +138,10 @@ fn declared_cover_outside_spine_keeps_original_bytes_and_cover_provenance() -> T
         let cover = &book.chapters[0];
         assert_eq!(cover.id, "epub-front-cover");
         assert_eq!(cover.index, 0);
-        let provenance = cover.provenance.as_ref().ok_or("missing cover provenance")?;
+        let provenance = cover
+            .provenance
+            .as_ref()
+            .ok_or("missing cover provenance")?;
         assert_eq!(
             provenance.source_locator.as_deref(),
             Some("OPS/Images/cover art.png")

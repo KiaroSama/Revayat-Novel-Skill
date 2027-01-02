@@ -1,10 +1,71 @@
-use regex::Regex;
+use regex::{Regex, RegexSet};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::LazyLock};
 
 const IDIOMS: &str = include_str!("../../../skills/persian/scripts/data/idioms.tsv");
 const GLOSSARY: &str = include_str!("../../../skills/persian/scripts/data/glossary.tsv");
 const PYTHON_WORD: &str = r"\pL\pN_";
+
+struct CompiledBank {
+    rows: Vec<Entry>,
+    en_set: Result<RegexSet, regex::Error>,
+    fa_terms: Vec<String>,
+}
+
+impl CompiledBank {
+    fn load(raw: &str) -> Self {
+        let rows = parse_tsv(raw);
+        let patterns: Vec<String> = rows.iter().map(|row| en_pattern_source(&row.en)).collect();
+        let en_set = RegexSet::new(patterns);
+        let fa_terms = rows
+            .iter()
+            .map(|row| {
+                row.fa
+                    .split_once('/')
+                    .map_or(row.fa.as_str(), |(first, _)| first)
+                    .trim_matches(space)
+                    .to_owned()
+            })
+            .collect();
+        Self {
+            rows,
+            en_set,
+            fa_terms,
+        }
+    }
+
+    fn match_en(&self, text: &str) -> Result<Vec<Entry>, regex::Error> {
+        let set = self.en_set.as_ref().map_err(Clone::clone)?;
+        let mut seen = HashSet::new();
+        Ok(set
+            .matches(text)
+            .into_iter()
+            .filter_map(|idx| {
+                let row = self.rows.get(idx)?;
+                seen.insert(row.en.as_str()).then(|| row.clone())
+            })
+            .collect())
+    }
+
+    fn match_fa(&self, text: &str) -> Vec<Entry> {
+        let mut seen = HashSet::new();
+        self.rows
+            .iter()
+            .zip(&self.fa_terms)
+            .filter_map(|(row, fa)| {
+                if !row.fa.is_empty() && text.contains(fa.as_str()) && seen.insert(row.en.as_str())
+                {
+                    Some(row.clone())
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+}
+
+static IDIOM_BANK: LazyLock<CompiledBank> = LazyLock::new(|| CompiledBank::load(IDIOMS));
+static GLOSSARY_BANK: LazyLock<CompiledBank> = LazyLock::new(|| CompiledBank::load(GLOSSARY));
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
@@ -47,7 +108,7 @@ pub fn parse_tsv(raw: &str) -> Vec<Entry> {
         .collect()
 }
 
-pub fn en_pattern(phrase: &str) -> Result<Regex, regex::Error> {
+fn en_pattern_source(phrase: &str) -> String {
     let words: Vec<_> = phrase.split(space).filter(|s| !s.is_empty()).collect();
     let last = words.last().copied().unwrap_or_default();
     let uppercase = last.chars().any(char::is_uppercase) && !last.chars().any(char::is_lowercase);
@@ -62,9 +123,11 @@ pub fn en_pattern(phrase: &str) -> Result<Regex, regex::Error> {
         ""
     };
     let flags = if uppercase { "" } else { "(?i)" };
-    Regex::new(&format!(
-        "{flags}(?:^|[^{PYTHON_WORD}])(?:{phrase}{inflection})(?:$|[^{PYTHON_WORD}])"
-    ))
+    format!("{flags}(?:^|[^{PYTHON_WORD}])(?:{phrase}{inflection})(?:$|[^{PYTHON_WORD}])")
+}
+
+pub fn en_pattern(phrase: &str) -> Result<Regex, regex::Error> {
+    Regex::new(&en_pattern_source(phrase))
 }
 
 pub fn dedup<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Vec<&'a Entry> {
@@ -76,13 +139,15 @@ pub fn dedup<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Vec<&'a Entry>
 }
 
 pub fn find_en<'a>(rows: &'a [Entry], text: &str) -> Result<Vec<&'a Entry>, regex::Error> {
-    let mut matches = Vec::new();
-    for row in rows {
-        if en_pattern(&row.en)?.is_match(text) {
-            matches.push(row);
-        }
+    if rows.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(dedup(matches))
+    let set = RegexSet::new(rows.iter().map(|row| en_pattern_source(&row.en)))?;
+    Ok(dedup(
+        set.matches(text)
+            .into_iter()
+            .filter_map(|idx| rows.get(idx)),
+    ))
 }
 
 pub fn find_fa<'a>(rows: &'a [Entry], text: &str) -> Vec<&'a Entry> {
@@ -96,17 +161,13 @@ pub fn find_fa<'a>(rows: &'a [Entry], text: &str) -> Vec<&'a Entry> {
 }
 
 pub fn brief(text: &str, direction: Direction) -> Result<Brief, regex::Error> {
-    let hits = |tsv| -> Result<Vec<Entry>, regex::Error> {
-        let rows = parse_tsv(tsv);
-        let found = match direction {
-            Direction::EnglishToPersian => find_en(&rows, text)?,
-            Direction::PersianToEnglish => find_fa(&rows, text),
-        };
-        Ok(found.into_iter().cloned().collect())
+    let match_bank = |bank: &CompiledBank| match direction {
+        Direction::EnglishToPersian => bank.match_en(text),
+        Direction::PersianToEnglish => Ok(bank.match_fa(text)),
     };
     Ok(Brief {
-        idioms: hits(IDIOMS)?,
-        glossary: hits(GLOSSARY)?,
+        idioms: match_bank(&IDIOM_BANK)?,
+        glossary: match_bank(&GLOSSARY_BANK)?,
     })
 }
 
@@ -122,5 +183,35 @@ mod tests {
                 .iter()
                 .any(|entry| entry.fa.contains('ی'))
         );
+    }
+
+    #[test]
+    fn cached_regex_set_matches_per_row_lookup_exactly() -> Result<(), regex::Error> {
+        let sample =
+            "It was raining cats and dogs when he decided to break the ice and bit the bullet.";
+        let got = brief(sample, Direction::EnglishToPersian)?;
+        let expected_idioms: Vec<Entry> = {
+            let rows = parse_tsv(IDIOMS);
+            let mut hits = Vec::new();
+            for row in &rows {
+                if en_pattern(&row.en)?.is_match(sample) {
+                    hits.push(row);
+                }
+            }
+            dedup(hits).into_iter().cloned().collect()
+        };
+        let expected_glossary: Vec<Entry> = {
+            let rows = parse_tsv(GLOSSARY);
+            let mut hits = Vec::new();
+            for row in &rows {
+                if en_pattern(&row.en)?.is_match(sample) {
+                    hits.push(row);
+                }
+            }
+            dedup(hits).into_iter().cloned().collect()
+        };
+        assert_eq!(got.idioms, expected_idioms);
+        assert_eq!(got.glossary, expected_glossary);
+        Ok(())
     }
 }

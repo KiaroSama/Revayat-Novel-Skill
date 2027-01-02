@@ -3,7 +3,7 @@
 A book translation workflow producing reviewed Persian editions while preserving
 source structure, illustrations and traceable decisions.
 
-The Rust `1.100.1` workspace (`crates/*`) provides the native CLI at
+The Rust `1.101.0` workspace (`crates/*`) provides the native CLI at
 `bin/revayat-novel.exe` on Windows or `bin/revayat-novel` on Linux. Native
 manifests and standalone packages ship the book skill, Vazirmatn v33.003,
 and the [editorial companion skills](skills/README.md). See

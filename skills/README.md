@@ -16,7 +16,7 @@ regardless of the source language. Claude Code exposes the skills under the
 | English | [humanizer](humanizer/SKILL.md) | [blader/humanizer v5.0.2](https://github.com/blader/humanizer/tree/772ddef05eaca885ea74a24eb3ff56c96a200a3b) | [MIT](humanizer/LICENSE) |
 | Russian | [great-russian](great-russian/SKILL.md) | [frolin/great-russian-skill](https://github.com/frolin/great-russian-skill/tree/c9ba8661768927c21b7ba5608e63dce832c568b5) | [MIT](great-russian/LICENSE) |
 
-The Rust `1.100.1` workspace in `crates/` provides `persian-lint` and
+The Rust `1.101.0` workspace in `crates/` provides `persian-lint` and
 `persian-lookup` through `bin/revayat-novel` or `bin/revayat-novel.exe`.
 Use `revayat-novel persian-lint --help` or `revayat-novel persian-lookup --help`
 for CLI options. The [bundled font](revayat-novel/assets/fonts/vazirmatn/) is

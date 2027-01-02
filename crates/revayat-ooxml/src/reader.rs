@@ -163,7 +163,9 @@ pub(crate) fn page_break_before(n: Node<'_, '_>) -> Result<Option<bool>, OoxmlEr
     match property.attribute((W, "val")) {
         None | Some("1" | "true" | "on") => Ok(Some(true)),
         Some("0" | "false" | "off") => Ok(Some(false)),
-        Some(_) => Err(OoxmlError::Unsupported("invalid pageBreakBefore value".into())),
+        Some(_) => Err(OoxmlError::Unsupported(
+            "invalid pageBreakBefore value".into(),
+        )),
     }
 }
 

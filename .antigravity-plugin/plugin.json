@@ -2,8 +2,8 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "revayat-novel",
   "displayName": "Revayat Novel",
-  "version": "3.7.0",
-  "description": "Translate books into Persian with a six-stage multi-agent workflow. A pure-Rust native binary builds Word files with the bundled Vazirmatn font.",
+  "version": "3.8.0",
+  "description": "Translate books into Persian with a six-stage multi-agent workflow. A pure-Rust native binary builds Word files with bundled Vazirmatn and native persian, persian-writing, avoid-ai-writing, ux-writing, humanizer, and great-russian guides.",
   "suggestedPrompts": [
     "Translate this EPUB into Persian and keep its illustrations, footnotes, and chapter order.",
     "Translate this scanned PDF page by page and flag any words the scan leaves uncertain.",

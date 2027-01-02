@@ -79,8 +79,17 @@ impl Worksheet {
     }
 
     pub fn to_markdown(&self) -> String {
-        let mut out = format!(
-            "<!-- revayat-novel: request {} {} -->\n",
+        let cap = 128
+            + self.context.as_ref().map_or(0, |c| c.len() + 32)
+            + self
+                .units
+                .iter()
+                .map(|u| u.id.len() + u.text.len() + 16)
+                .sum::<usize>();
+        let mut out = String::with_capacity(cap);
+        let _ = writeln!(
+            out,
+            "<!-- revayat-novel: request {} {} -->",
             self.id, self.request
         );
         if let Some(context) = &self.context {
@@ -351,27 +360,42 @@ pub(crate) fn read_reply(dir: &Path, sheet: &Worksheet) -> Result<Worksheet, Pip
     }
 }
 
-fn characters(text: &str) -> usize {
-    text.chars().count()
-}
-
 fn cost(units: &[WorksheetUnit], context: Option<&str>) -> (usize, usize) {
-    let mut fixture = Worksheet {
-        id: "page-0000000000-00000000000000000000".into(),
-        request: format!("sheet1:{:064}", 0),
-        units: units.to_vec(),
-        context: context.map(str::to_owned),
-    };
-    let rendered = fixture.to_markdown();
-    let (mut chars, mut tokens) = (characters(&rendered), estimate_tokens(&rendered));
-    if context.is_some() {
-        fixture.context = None;
-        for unit in &mut fixture.units {
-            unit.text.clear();
+    // Exact zero-allocation mirror of Worksheet::to_markdown() for the fixed probe header:
+    // "<!-- revayat-novel: request page-0000000000-00000000000000000000 sheet1:<64 zeros> -->\n"
+    let header_len = 141;
+    let header_words = 6;
+    let (mut b, mut c, mut w) = (header_len, header_len, header_words);
+    if let Some(ctx) = context {
+        b += CONTEXT_HEADER.len() + 1 + ctx.len() + 1;
+        c += CONTEXT_HEADER.chars().count() + 1 + ctx.chars().count() + 1;
+        w += CONTEXT_HEADER.split_whitespace().count() + ctx.split_whitespace().count();
+    }
+    let (mut eb, mut ec, mut ew) = (header_len, header_len, header_words);
+    for unit in units {
+        let kind = kind_name(unit.kind);
+        let hb = 3 + unit.id.len() + 1 + kind.len() + 1;
+        let hc = 3 + unit.id.chars().count() + 1 + kind.chars().count() + 1;
+        let hw = 1 + unit.id.split_whitespace().count() + 1;
+        b += hb;
+        c += hc;
+        w += hw;
+        for line in unit.text.split('\n') {
+            let esc = usize::from(control(line));
+            b += esc + line.len() + 1;
+            c += esc + line.chars().count() + 1;
+            w += line.split_whitespace().count();
         }
-        let envelope = fixture.to_markdown();
-        chars += characters(&envelope);
-        tokens += estimate_tokens(&envelope);
+        if context.is_some() {
+            eb += hb + 1;
+            ec += hc + 1;
+            ew += hw;
+        }
+    }
+    let (mut chars, mut tokens) = (c, b.div_ceil(4).max(w));
+    if context.is_some() {
+        chars += ec;
+        tokens += eb.div_ceil(4).max(ew);
     }
     (chars, tokens)
 }
@@ -428,7 +452,10 @@ pub(crate) fn parts(
         let mut fragments = vec![span.clone()];
         let rendered = render_spans(std::slice::from_ref(&span));
         if !fits(&rendered) {
-            let markup = characters(&rendered).saturating_sub(characters(&span.text));
+            let markup = rendered
+                .chars()
+                .count()
+                .saturating_sub(span.text.chars().count());
             let limit = budget
                 .max_chars
                 .saturating_sub(overhead_chars)
@@ -720,5 +747,45 @@ mod tests {
         std::fs::remove_file(document)?;
         assert_eq!(read_reply(work.path(), &sheet)?, sheet);
         Ok(())
+    }
+
+    #[test]
+    fn cost_matches_rendered_markdown_fixture() {
+        let ref_cost = |units: &[WorksheetUnit], context: Option<&str>| {
+            let mut fixture = Worksheet {
+                id: "page-0000000000-00000000000000000000".into(),
+                request: format!("sheet1:{:064}", 0),
+                units: units.to_vec(),
+                context: context.map(str::to_owned),
+            };
+            let rendered = fixture.to_markdown();
+            let (mut chars, mut tokens) = (rendered.chars().count(), estimate_tokens(&rendered));
+            if context.is_some() {
+                fixture.context = None;
+                for unit in &mut fixture.units {
+                    unit.text.clear();
+                }
+                let envelope = fixture.to_markdown();
+                chars += envelope.chars().count();
+                tokens += estimate_tokens(&envelope);
+            }
+            (chars, tokens)
+        };
+        let units = vec![
+            WorksheetUnit {
+                id: "u1".into(),
+                kind: PublishedKind::Paragraph,
+                text: "سلام دنیا\n@@ marker\n\\@@ escaped\n<!-- revayat-novel: x -->\n".into(),
+            },
+            WorksheetUnit {
+                id: "u2".into(),
+                kind: PublishedKind::ChapterTitle,
+                text: "Chapter 1: Hello\t  world".into(),
+            },
+        ];
+        for ctx in [None, Some(r#"{"glossary":["سلام"]}"#), Some("")] {
+            assert_eq!(cost(&units, ctx), ref_cost(&units, ctx));
+            assert_eq!(cost(&[], ctx), ref_cost(&[], ctx));
+        }
     }
 }

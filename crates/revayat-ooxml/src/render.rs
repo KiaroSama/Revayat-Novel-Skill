@@ -122,7 +122,9 @@ impl<'a> Renderer<'a> {
                     let text = self.bookmarked(id, &text);
                     out.push_str(&self.aligned(&text, style.as_deref(), &properties, role));
                 }
-                Block::Heading { id, level, runs, .. } => {
+                Block::Heading {
+                    id, level, runs, ..
+                } => {
                     let text = self.runs_with_role(runs, rels, role)?;
                     let text = self.bookmarked(id, &text);
                     out.push_str(&self.aligned(

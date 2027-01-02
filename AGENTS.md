@@ -8,7 +8,7 @@ Use [CONTEXT.md](CONTEXT.md) for domain terms and the
 
 ## Find the owner
 
-The Rust `1.100.1` workspace in `crates/` builds one `revayat-novel` binary.
+The Rust `1.101.0` workspace in `crates/` builds one `revayat-novel` binary.
 Stage it at `bin/revayat-novel.exe` on Windows or `bin/revayat-novel` on Linux.
 The [installation guide](README.md#installation) gives the native build and
 installer commands. `rust-toolchain.toml` and `Cargo.lock` pin the build.

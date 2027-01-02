@@ -11,14 +11,14 @@
 [![Gitleaks](https://img.shields.io/github/actions/workflow/status/KiaroSama/Revayat-Novel-Skill/gitleaks.yml?style=flat-square&label=Gitleaks)](https://github.com/KiaroSama/Revayat-Novel-Skill/actions/workflows/gitleaks.yml)
 [![License](https://img.shields.io/github/license/KiaroSama/Revayat-Novel-Skill?style=flat-square&color=4f46e5)](LICENSE)
 [![Latest Git tag](https://img.shields.io/github/v/tag/KiaroSama/Revayat-Novel-Skill?style=flat-square&color=7c3aed&label=Version)](https://github.com/KiaroSama/Revayat-Novel-Skill/tags)
-[![Rust 1.100.1](https://img.shields.io/badge/Rust-1.100.1-8b5cf6?style=flat-square)](#installation)
+[![Rust 1.101.0](https://img.shields.io/badge/Rust-1.101.0-8b5cf6?style=flat-square)](#installation)
 [![64-bit Windows and Linux](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%2864--bit%29-0891b2?style=flat-square)](#installation)
 [![Plugin formats](https://img.shields.io/badge/Plugins-multi--host-0284c7?style=flat-square)](#plugin-formats)
 [![Bundled Vazirmatn v33.003](https://img.shields.io/badge/Font-Vazirmatn%20v33.003-059669?style=flat-square)](#vazirmatn-font)
 [![Six-stage multi-agent workflow](https://img.shields.io/badge/Workflow-6--stage%20multi--agent-d97706?style=flat-square)](#six-stage-workflow)
 [![Repository size](https://img.shields.io/github/repo-size/KiaroSama/Revayat-Novel-Skill?style=flat-square&color=ca8a04)](#repository-layout)
 [![Pure Rust](https://img.shields.io/badge/Built%20with-Pure%20Rust-ea580c?style=flat-square)](#architecture)
-[![Five bundled skills](https://img.shields.io/badge/Skills-7%20bundled-65a30d?style=flat-square)](skills/README.md)
+[![Seven bundled skills](https://img.shields.io/badge/Skills-7%20bundled-65a30d?style=flat-square)](skills/README.md)
 [![Support donations](https://img.shields.io/badge/Support-donations-d04a9a)](#donate)
 
 </div>
@@ -33,7 +33,7 @@
 
 ## ‏⁧نصب⁩
 
-‏⁧فایل اجرایی `revayat-novel` برای ویندوز و لینوکس ۶۴ بیتی، روی پردازنده‌های `x64` و `arm64`، ساخته می‌شود. نصب افزونه جای نصب فایل اجرایی را نمی‌گیرد. اگر در [انتشارها](https://github.com/KiaroSama/Revayat-Novel-Skill/releases) بستهٔ امضاشده‌ای برای دستگاه شما هست، طبق راهنمای همان انتشار پیش بروید. اگر از روی کد می‌سازید، `Rust 1.100.1` را با [rustup](https://rustup.rs/) نصب کنید. در لینوکس به ابزارهای ساخت بومی و در ویندوز به ابزارهای ساخت ویژوال استودیو با مؤلفهٔ `C++` و `Windows SDK` نیاز دارید. ممکن است وابستگی‌های ارتباط رمزنگاری‌شده به `CMake` هم نیاز داشته باشند.⁩
+‏⁧فایل اجرایی `revayat-novel` برای ویندوز و لینوکس ۶۴ بیتی، روی پردازنده‌های `x64` و `arm64`، ساخته می‌شود. نصب افزونه جای نصب فایل اجرایی را نمی‌گیرد. اگر در [انتشارها](https://github.com/KiaroSama/Revayat-Novel-Skill/releases) بستهٔ امضاشده‌ای برای دستگاه شما هست، طبق راهنمای همان انتشار پیش بروید. اگر از روی کد می‌سازید، `Rust 1.101.0` را با [rustup](https://rustup.rs/) نصب کنید. در لینوکس به ابزارهای ساخت بومی و در ویندوز به ابزارهای ساخت ویژوال استودیو با مؤلفهٔ `C++` و `Windows SDK` نیاز دارید. ممکن است وابستگی‌های ارتباط رمزنگاری‌شده به `CMake` هم نیاز داشته باشند.⁩
 
 ‏⁧در لینوکس، از پوشهٔ اصلی مخزن اجرا کنید:⁩
 

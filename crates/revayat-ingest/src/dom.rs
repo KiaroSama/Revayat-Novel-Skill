@@ -602,7 +602,8 @@ impl<F: FnMut(&str, &str, String, bool) -> Result<Option<Block>, IngestError>> D
                     let alt = el.attr("alt").unwrap_or("");
                     if let Some(src) = el.attr("src").filter(|s| !s.trim().is_empty()) {
                         let id = self.id();
-                        let authored_size = el.attr("width").is_some() || el.attr("height").is_some();
+                        let authored_size =
+                            el.attr("width").is_some() || el.attr("height").is_some();
                         if let Some(mut image) = (self.image)(src, alt, id, authored_size)? {
                             place_image(el, &mut image)?;
                             self.flush(out, pending, level);

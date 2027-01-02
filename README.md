@@ -9,7 +9,7 @@
 [![Gitleaks](https://img.shields.io/github/actions/workflow/status/KiaroSama/Revayat-Novel-Skill/gitleaks.yml?style=flat-square&label=Gitleaks)](https://github.com/KiaroSama/Revayat-Novel-Skill/actions/workflows/gitleaks.yml)
 [![License](https://img.shields.io/github/license/KiaroSama/Revayat-Novel-Skill?style=flat-square&color=4f46e5)](LICENSE)
 [![Latest Git tag](https://img.shields.io/github/v/tag/KiaroSama/Revayat-Novel-Skill?style=flat-square&color=7c3aed&label=Version)](https://github.com/KiaroSama/Revayat-Novel-Skill/tags)
-[![Rust 1.100.1](https://img.shields.io/badge/Rust-1.100.1-8b5cf6?style=flat-square)](#installation)
+[![Rust 1.101.0](https://img.shields.io/badge/Rust-1.101.0-8b5cf6?style=flat-square)](#installation)
 [![64-bit Windows and Linux](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%2864--bit%29-0891b2?style=flat-square)](#installation)
 [![Plugin formats](https://img.shields.io/badge/Plugins-multi--host-0284c7?style=flat-square)](#plugin-formats)
 [![Bundled Vazirmatn v33.003](https://img.shields.io/badge/Font-Vazirmatn%20v33.003-059669?style=flat-square)](#vazirmatn-font)
@@ -39,7 +39,7 @@ Build or install the native `revayat-novel` binary for 64-bit Windows or Linux
 package for your target is
 available on [Releases](https://github.com/KiaroSama/Revayat-Novel-Skill/releases),
 use that package and follow its notes. To build from this checkout, use Rust
-`1.100.1` through [rustup](https://rustup.rs/). Use a native linker on Linux
+`1.101.0` through [rustup](https://rustup.rs/). Use a native linker on Linux
 and Visual Studio Build Tools with the C++ workload and Windows SDK on Windows.
 Install a C/C++ toolchain and CMake if needed to build the locked TLS dependencies.
 
@@ -95,7 +95,7 @@ adapter or a failed dispatch falls back to CPU and reports the reason on stderr.
 OCR, document parsing, Word layout and language review use separate tools.
 This setting only controls computation inside Revayat Novel.
 
-Version 3.7.0 ships with an open [Snyk advisory for naga](https://security.snyk.io/vuln/SNYK-RUST-NAGA-7251687)
+Version 3.8.0 ships with an open [Snyk advisory for naga](https://security.snyk.io/vuln/SNYK-RUST-NAGA-7251687)
 through wgpu. Snyk lists no fixed version.
 [NIST](https://nvd.nist.gov/vuln/detail/CVE-2024-36761) lists versions before 25.0.0.
 Both locked packages are at 31.0.1. The GPU path compiles only the

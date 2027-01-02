@@ -57,7 +57,7 @@ fn mask(text: &str) -> Result<(String, Vec<&str>), Error> {
         r"(?sm)```.*?```|`[^`\n]*`|^(?: {4,}|\t)[^\s\x1c-\x1f][^\r\n]*$|(?:https?://|www\.)[^\s\x1c-\x1f]+|[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}|\bv\d+(?:\.\d+)+\b|\b\d+(?:\.\d+){2,}\b|\x00"
     );
     let mut spans = Vec::new();
-    let mut out = String::new();
+    let mut out = String::with_capacity(text.len());
     let mut end = 0;
     for found in protected.find_iter(text) {
         let found = found?;
@@ -72,7 +72,9 @@ fn mask(text: &str) -> Result<(String, Vec<&str>), Error> {
 
 fn restore(text: &str, spans: Vec<&str>) -> Result<String, Error> {
     let mut parts = text.split('\0');
-    let mut out = parts.next().unwrap_or_default().to_owned();
+    let extra: usize = spans.iter().map(|s| s.len()).sum();
+    let mut out = String::with_capacity(text.len() + extra);
+    out.push_str(parts.next().unwrap_or_default());
     let mut spans = spans.into_iter();
     for part in parts {
         out.push_str(spans.next().ok_or(Error::LiteralMask)?);
@@ -208,12 +210,28 @@ fn conditional(
 pub fn normalize(text: &str, digits: Digits) -> Result<(String, Stats), Error> {
     let (mut masked, spans) = mask(text)?;
     let mut stats = Stats::new();
-    for (a, b) in [('ي', "ی"), ('ى', "ی"), ('ك', "ک"), ('ة', "ه")] {
-        let n = masked.matches(a).count();
-        if n != 0 {
-            masked = masked.replace(a, b);
-            bump(&mut stats, "arabic_to_persian_letters", n);
+    if masked.chars().any(|c| matches!(c, 'ي' | 'ى' | 'ك' | 'ة')) {
+        let mut out = String::with_capacity(masked.len());
+        let mut changed = 0usize;
+        for c in masked.chars() {
+            match c {
+                'ي' | 'ى' => {
+                    out.push('ی');
+                    changed += 1;
+                }
+                'ك' => {
+                    out.push('ک');
+                    changed += 1;
+                }
+                'ة' => {
+                    out.push('ه');
+                    changed += 1;
+                }
+                other => out.push(other),
+            }
         }
+        masked = out;
+        bump(&mut stats, "arabic_to_persian_letters", changed);
     }
     replace(
         &mut masked,
@@ -222,7 +240,18 @@ pub fn normalize(text: &str, digits: Digits) -> Result<(String, Stats), Error> {
         rx!(r"(?m)(?:(?<=[\s\x1c-\x1f])|^)ـ+(?=[\s\x1c-\x1f]|$)"),
         "\u{2013}",
     )?;
-    replace(&mut masked, &mut stats, "kashida_removed", rx!("ـ"), "")?;
+    if masked.contains('ـ') {
+        let mut count = 0usize;
+        masked.retain(|c| {
+            if c == 'ـ' {
+                count += 1;
+                false
+            } else {
+                true
+            }
+        });
+        bump(&mut stats, "kashida_removed", count);
+    }
     let doc_fa = fa_line(&masked);
     if digits == Digits::Persian {
         replace(

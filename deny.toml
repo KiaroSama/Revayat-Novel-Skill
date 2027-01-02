@@ -1,0 +1,39 @@
+[advisories]
+version = 2
+ignore = [
+    # CVE-2024-36761 / SNYK-RUST-NAGA-7251687: NVD lists versionEndExcluding 25.0.0.
+    # This workspace locks wgpu 31.0.1 and compiles only the embedded scan.wgsl shader.
+    # RUSTSEC-2026-0543 (chrono unmaintained) is required transitively by lopdf 0.48.0.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained notice; required by lopdf 0.48.0 and no CVE" },
+    # RUSTSEC-2026-0542 (humantime unmaintained) is required transitively by dev-dep trycmd 1.2.1.
+    { id = "RUSTSEC-2026-0542", reason = "unmaintained notice; dev-dependency trycmd 1.2.1 only and no CVE" },
+]
+
+[licenses]
+version = 2
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "GPL-3.0-or-later",
+    "ISC",
+    "MIT",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.8
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

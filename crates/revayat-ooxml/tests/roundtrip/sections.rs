@@ -73,7 +73,10 @@ fn sections_keep_boundaries_after_paragraphs_and_tables() -> Result<(), Box<dyn 
     }
     let historical_json = book.to_json()?;
     assert!(!historical_json.contains("page_numbering"));
-    assert_eq!(BookDocument::from_json(&historical_json)?.to_json()?, historical_json);
+    assert_eq!(
+        BookDocument::from_json(&historical_json)?.to_json()?,
+        historical_json
+    );
     // A normal Roman front matter and decimal restart is valid input. Inject
     // authored numbering into an otherwise valid source package.
     let front = r#"<w:pgNumType w:fmt="lowerRoman" w:start="5"/>"#;
@@ -136,7 +139,10 @@ fn sections_keep_boundaries_after_paragraphs_and_tables() -> Result<(), Box<dyn 
                 1,
             )
         })?;
-        assert!(read_docx(&changed, &dir.path().join("unsupported")).is_err(), "{bad}");
+        assert!(
+            read_docx(&changed, &dir.path().join("unsupported")).is_err(),
+            "{bad}"
+        );
     }
     book.sections[0].page_numbering = authored.sections[0].page_numbering;
     book.sections[1].page_numbering = authored.sections[1].page_numbering;
@@ -157,8 +163,15 @@ fn sections_keep_boundaries_after_paragraphs_and_tables() -> Result<(), Box<dyn 
     assert!(check_docx(&changed, Some(&book))?.summary(None).ok);
     let numbered = read_docx(&changed, &dir.path().join("numbered-round-trip"))?;
     assert_eq!(
-        numbered.sections.iter().map(|s| s.page_numbering).collect::<Vec<_>>(),
-        book.sections.iter().map(|s| s.page_numbering).collect::<Vec<_>>()
+        numbered
+            .sections
+            .iter()
+            .map(|s| s.page_numbering)
+            .collect::<Vec<_>>(),
+        book.sections
+            .iter()
+            .map(|s| s.page_numbering)
+            .collect::<Vec<_>>()
     );
     let numbered_xml = Package::open(&changed)?.xml("word/document.xml")?;
     assert!(numbered_xml.contains(front));
@@ -184,8 +197,8 @@ fn sections_keep_boundaries_after_paragraphs_and_tables() -> Result<(), Box<dyn 
 }
 
 #[test]
-fn equal_width_section_columns_are_preserved_and_checked()
--> Result<(), Box<dyn std::error::Error>> {
+fn equal_width_section_columns_are_preserved_and_checked() -> Result<(), Box<dyn std::error::Error>>
+{
     use revayat_core::SectionColumns;
 
     let dir = tempfile::tempdir()?;
@@ -400,7 +413,11 @@ fn explicit_page_break_survives_non_page_section_transitions()
             },
         )?;
         let xml = Package::open(&output)?.xml("word/document.xml")?;
-        assert_eq!(xml.matches(r#"<w:br w:type="page"/>"#).count(), 1, "{kind:?}");
+        assert_eq!(
+            xml.matches(r#"<w:br w:type="page"/>"#).count(),
+            1,
+            "{kind:?}"
+        );
         assert!(!xml.contains("RevayatSectionPage"), "{kind:?}");
         assert_eq!(xml.matches("<w:sectPr>").count(), 2, "{kind:?}");
         let report = check_docx(&output, Some(&book))?;

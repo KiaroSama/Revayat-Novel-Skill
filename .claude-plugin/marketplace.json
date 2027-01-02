@@ -1,7 +1,7 @@
 {
   "$schema": "https://code.claude.com/schemas/marketplace.json",
   "name": "revayat-novel-skill",
-  "description": "Persian book translation with a six-stage multi-agent workflow, a pure-Rust native binary, and the bundled Vazirmatn font.",
+  "description": "Translate books into Persian with a six-stage multi-agent workflow. A pure-Rust native binary builds Word files with bundled Vazirmatn and native persian, persian-writing, avoid-ai-writing, ux-writing, humanizer, and great-russian guides.",
   "owner": {
     "name": "Kiaro Sama",
     "url": "https://github.com/KiaroSama",
@@ -11,8 +11,8 @@
     {
       "name": "revayat-novel",
       "source": "./",
-      "description": "Translate books into Persian with a six-stage multi-agent workflow. A pure-Rust native binary builds Word files with the bundled Vazirmatn font.",
-      "version": "3.7.0",
+      "description": "Translate books into Persian with a six-stage multi-agent workflow. A pure-Rust native binary builds Word files with bundled Vazirmatn and native persian, persian-writing, avoid-ai-writing, ux-writing, humanizer, and great-russian guides.",
+      "version": "3.8.0",
       "author": {
         "name": "Kiaro Sama",
         "url": "https://github.com/KiaroSama",

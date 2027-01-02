@@ -98,12 +98,10 @@ fn table_ownership_case() -> Result<(), Box<dyn std::error::Error>> {
             r#"<w:vMerge w:val="continue"/></w:tcPr><w:p><w:pPr><w:pageBreakBefore/></w:pPr></w:p>"#,
         )
     })?;
-    assert!(
-        read_docx(&changed, &temp.path().join("discarded-pagination"))
-            .unwrap_err()
-            .to_string()
-            .contains("merged continuation cell")
-    );
+    let Err(error) = read_docx(&changed, &temp.path().join("discarded-pagination")) else {
+        return Err("expected merged continuation cell rejection".into());
+    };
+    assert!(error.to_string().contains("merged continuation cell"));
     Ok(())
 }
 
@@ -171,16 +169,22 @@ fn legacy_horizontal_merge(root: &Path) -> Result<(), Box<dyn std::error::Error>
         ..Default::default()
     });
     let good = root.join("canonical.docx");
-    build_docx(&book, &good, &BuildOptions {
-        assets_dir: assets,
-        ..Default::default()
-    })?;
+    build_docx(
+        &book,
+        &good,
+        &BuildOptions {
+            assets_dir: assets,
+            ..Default::default()
+        },
+    )?;
     let xml = Package::open(&good)?.xml("word/document.xml")?;
     let document = roxmltree::Document::parse(&xml)?;
-    let merged = document.descendants()
+    let merged = document
+        .descendants()
         .find(|n| n.has_tag_name("t") && n.text() == Some("merged heading"))
         .and_then(|n| n.ancestors().find(|p| p.has_tag_name("tc")))
-        .ok_or("missing merged cell")?.range();
+        .ok_or("missing merged cell")?
+        .range();
     let original = &xml[merged];
     let origin = original.replace(
         r#"<w:gridSpan w:val="2"/>"#,
@@ -188,12 +192,36 @@ fn legacy_horizontal_merge(root: &Path) -> Result<(), Box<dyn std::error::Error>
     );
     assert_ne!(origin, original);
     for (case, continuation, succeeds) in [
-        ("implicit", r#"<w:tc><w:tcPr><w:hMerge/></w:tcPr><w:p/></w:tc>"#, true),
-        ("explicit", r#"<w:tc><w:tcPr><w:hMerge w:val="continue"/></w:tcPr><w:p/></w:tc>"#, true),
-        ("invalid", r#"<w:tc><w:tcPr><w:hMerge w:val="unknown"/></w:tcPr><w:p/></w:tc>"#, false),
-        ("duplicate", r#"<w:tc><w:tcPr><w:hMerge/><w:hMerge/></w:tcPr><w:p/></w:tc>"#, false),
-        ("authored", r#"<w:tc><w:tcPr><w:hMerge/></w:tcPr><w:p><w:r><w:t>keep me</w:t></w:r></w:p></w:tc>"#, false),
-        ("vertical", r#"<w:tc><w:tcPr><w:hMerge/><w:vMerge w:val="restart"/></w:tcPr><w:p/></w:tc>"#, false),
+        (
+            "implicit",
+            r#"<w:tc><w:tcPr><w:hMerge/></w:tcPr><w:p/></w:tc>"#,
+            true,
+        ),
+        (
+            "explicit",
+            r#"<w:tc><w:tcPr><w:hMerge w:val="continue"/></w:tcPr><w:p/></w:tc>"#,
+            true,
+        ),
+        (
+            "invalid",
+            r#"<w:tc><w:tcPr><w:hMerge w:val="unknown"/></w:tcPr><w:p/></w:tc>"#,
+            false,
+        ),
+        (
+            "duplicate",
+            r#"<w:tc><w:tcPr><w:hMerge/><w:hMerge/></w:tcPr><w:p/></w:tc>"#,
+            false,
+        ),
+        (
+            "authored",
+            r#"<w:tc><w:tcPr><w:hMerge/></w:tcPr><w:p><w:r><w:t>keep me</w:t></w:r></w:p></w:tc>"#,
+            false,
+        ),
+        (
+            "vertical",
+            r#"<w:tc><w:tcPr><w:hMerge/><w:vMerge w:val="restart"/></w:tcPr><w:p/></w:tc>"#,
+            false,
+        ),
     ] {
         let changed = root.join(format!("{case}.docx"));
         rewrite_part(&good, &changed, "word/document.xml", |xml| {
@@ -213,17 +241,27 @@ fn legacy_horizontal_merge(root: &Path) -> Result<(), Box<dyn std::error::Error>
         assert_eq!(rows[0].cells[0].grid_span, None);
         assert_eq!(rows[0].cells[1].grid_span, Some(2));
         let rendered = root.join(format!("{case}-rendered.docx"));
-        build_docx(&imported, &rendered, &BuildOptions {
-            assets_dir: extracted,
-            ..Default::default()
-        })?;
+        build_docx(
+            &imported,
+            &rendered,
+            &BuildOptions {
+                assets_dir: extracted,
+                ..Default::default()
+            },
+        )?;
         let rendered_xml = Package::open(&rendered)?.xml("word/document.xml")?;
         assert!(rendered_xml.contains(r#"<w:gridSpan w:val="2"/>"#));
         assert!(!rendered_xml.contains("w:hMerge"));
     }
     for (case, replacement) in [
-        ("orphan", origin.replace(r#"w:val="restart""#, r#"w:val="continue""#)),
-        ("qa-legacy", original.replace("</w:tcPr>", r#"<w:hMerge w:val="restart"/></w:tcPr>"#)),
+        (
+            "orphan",
+            origin.replace(r#"w:val="restart""#, r#"w:val="continue""#),
+        ),
+        (
+            "qa-legacy",
+            original.replace("</w:tcPr>", r#"<w:hMerge w:val="restart"/></w:tcPr>"#),
+        ),
     ] {
         let changed = root.join(format!("{case}.docx"));
         rewrite_part(&good, &changed, "word/document.xml", |xml| {
@@ -232,7 +270,12 @@ fn legacy_horizontal_merge(root: &Path) -> Result<(), Box<dyn std::error::Error>
         if case == "orphan" {
             assert!(read_docx(&changed, &root.join("orphan-extracted")).is_err());
         } else {
-            assert!(check_docx(&changed, Some(&book))?.findings.iter().any(|f| f.code == "table-structure"));
+            assert!(
+                check_docx(&changed, Some(&book))?
+                    .findings
+                    .iter()
+                    .any(|f| f.code == "table-structure")
+            );
         }
     }
     Ok(())

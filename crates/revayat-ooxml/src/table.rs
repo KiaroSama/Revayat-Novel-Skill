@@ -33,11 +33,18 @@ impl Intake<'_> {
             // safely without resolving both merge axes together.
             let cells = || row.children().filter(|c| c.has_tag_name((W, "tc")));
             let has_horizontal = cells().any(|c| {
-                child(c, W, "tcPr").and_then(|p| child(p, W, "hMerge")).is_some()
+                child(c, W, "tcPr")
+                    .and_then(|p| child(p, W, "hMerge"))
+                    .is_some()
             });
-            if has_horizontal && (!active.is_empty() || cells().any(|c| {
-                child(c, W, "tcPr").and_then(|p| child(p, W, "vMerge")).is_some()
-            })) {
+            if has_horizontal
+                && (!active.is_empty()
+                    || cells().any(|c| {
+                        child(c, W, "tcPr")
+                            .and_then(|p| child(p, W, "vMerge"))
+                            .is_some()
+                    }))
+            {
                 return Err(OoxmlError::Unsupported(
                     "combined horizontal and vertical cell merges".into(),
                 ));
@@ -53,9 +60,9 @@ impl Intake<'_> {
                     .filter(|n| *n <= 256 && span > 0)
                     .ok_or_else(|| OoxmlError::Limit("table columns".into()))?;
                 let blocks = self.blocks(cell, rels)?;
-                let mut horizontal = prop.into_iter().flat_map(|p| {
-                    p.children().filter(|c| c.has_tag_name((W, "hMerge")))
-                });
+                let mut horizontal = prop
+                    .into_iter()
+                    .flat_map(|p| p.children().filter(|c| c.has_tag_name((W, "hMerge"))));
                 let merge = horizontal.next();
                 if horizontal.next().is_some() {
                     return Err(OoxmlError::Package("duplicate horizontal merge".into()));
@@ -66,16 +73,19 @@ impl Intake<'_> {
                         let origin = horizontal_origin.ok_or_else(|| {
                             OoxmlError::Package("horizontal span without a matching origin".into())
                         })?;
-                        if blocks.iter().any(
-                            |b| !matches!(b, Block::Paragraph { runs, .. } if runs.is_empty()),
-                        ) {
+                        if blocks
+                            .iter()
+                            .any(|b| !matches!(b, Block::Paragraph { runs, .. } if runs.is_empty()))
+                        {
                             return Err(OoxmlError::Unsupported(
                                 "authored content in a merged continuation cell".into(),
                             ));
                         }
                         let cell = &mut output.cells[origin];
                         cell.grid_span = Some(
-                            cell.grid_span.unwrap_or(1).checked_add(span)
+                            cell.grid_span
+                                .unwrap_or(1)
+                                .checked_add(span)
                                 .filter(|n| *n <= 256)
                                 .ok_or_else(|| OoxmlError::Limit("table columns".into()))?,
                         );
@@ -97,13 +107,10 @@ impl Intake<'_> {
                                     "vertical span without a matching origin".into(),
                                 )
                             })?;
-                        if blocks
-                            .iter()
-                            .any(|b| {
-                                !matches!(b, Block::Paragraph { runs, .. }
+                        if blocks.iter().any(|b| {
+                            !matches!(b, Block::Paragraph { runs, .. }
                                     if runs.is_empty() && b.page_break_before().is_none())
-                            })
-                        {
+                        }) {
                             return Err(OoxmlError::Unsupported(
                                 "authored content in a merged continuation cell".into(),
                             ));

@@ -16,8 +16,8 @@ use zip::ZipArchive;
 use crate::{
     IngestError,
     assets::{
-        MAX_IMAGE_BYTES, MAX_TEXT_BYTES, image_block, natural_image_block, source_title, store_image,
-        uri_part,
+        MAX_IMAGE_BYTES, MAX_TEXT_BYTES, image_block, natural_image_block, source_title,
+        store_image, uri_part,
     },
     dom,
     error::{invalid, io},
@@ -155,9 +155,11 @@ fn declared_cover<'a, 'input>(
     package: &Document<'_>,
     manifest: &'a BTreeMap<&str, ManifestItem<'input>>,
 ) -> Result<Option<&'a ManifestItem<'input>>, IngestError> {
-    let mut modern = manifest
-        .values()
-        .filter(|item| item.props.split_ascii_whitespace().any(|p| p == "cover-image"));
+    let mut modern = manifest.values().filter(|item| {
+        item.props
+            .split_ascii_whitespace()
+            .any(|p| p == "cover-image")
+    });
     let cover = if let Some(item) = modern.next() {
         if modern.next().is_some() {
             return Err(invalid("EPUB", "multiple cover-image declarations"));

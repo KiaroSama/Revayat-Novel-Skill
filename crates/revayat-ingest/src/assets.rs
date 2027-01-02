@@ -181,8 +181,9 @@ pub(crate) fn image_block(id: String, asset: AssetRecord, alt: &str) -> Block {
     const EMU_PER_TWIP: u64 = 635;
     let max_width = u64::from(page.width_twips - page.margin_inner_twips - page.margin_outer_twips)
         * EMU_PER_TWIP;
-    let max_height = u64::from(page.height_twips - page.margin_top_twips - page.margin_bottom_twips)
-        * EMU_PER_TWIP;
+    let max_height =
+        u64::from(page.height_twips - page.margin_top_twips - page.margin_bottom_twips)
+            * EMU_PER_TWIP;
     if let Block::Image {
         width_emu,
         height_emu,

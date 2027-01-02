@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     IngestError, PdfSourcePage,
     assets::{
-        MAX_IMAGE_BYTES, MAX_TEXT_BYTES, canonical_local, natural_image_block, paragraph, plain_run,
-        read_file, source_title, store_image, write_new,
+        MAX_IMAGE_BYTES, MAX_TEXT_BYTES, canonical_local, natural_image_block, paragraph,
+        plain_run, read_file, source_title, store_image, write_new,
     },
     error::{invalid, io},
     stage_pdf_source,

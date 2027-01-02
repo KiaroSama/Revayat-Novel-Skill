@@ -257,7 +257,9 @@ fn word_breaks_case() -> Result<(), Box<dyn std::error::Error>> {
             xml.replace(original, replacement)
         })?;
         let rejected_assets = temp.path().join("rejected-assets");
-        let error = read_docx(&mutated, &rejected_assets).unwrap_err();
+        let Err(error) = read_docx(&mutated, &rejected_assets) else {
+            return Err(format!("expected break rejection for {replacement}").into());
+        };
         assert!(!rejected_assets.exists());
         assert!(
             error.to_string().contains(diagnostic),

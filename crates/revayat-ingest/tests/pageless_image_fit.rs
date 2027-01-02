@@ -88,7 +88,27 @@ fn assert_layout(book: &BookDocument, root: &Path, output_assets: &Path) -> Test
             .find(|asset| asset.sha256 == hash)
             .ok_or("asset identity missing")?;
         assert!(asset.original_bytes_preserved);
-        assert_eq!(fs::read(output_assets.join(&asset.rel_path))?, bytes);
+        let expected_rel = std::path::Path::new(&asset.rel_path);
+        assert!(
+            !expected_rel.is_absolute()
+                && expected_rel
+                    .components()
+                    .all(|component| matches!(component, std::path::Component::Normal(_)))
+        );
+        let mut stack = vec![output_assets.to_path_buf()];
+        let mut found = None;
+        while let Some(dir) = stack.pop() {
+            for entry in fs::read_dir(dir)? {
+                let entry_path = entry?.path();
+                if entry_path.is_dir() {
+                    stack.push(entry_path);
+                } else if entry_path.strip_prefix(output_assets).ok() == Some(expected_rel) {
+                    found = Some(entry_path);
+                }
+            }
+        }
+        let path = found.ok_or("asset file missing under output_assets")?;
+        assert_eq!(fs::read(path)?, bytes);
     }
     Ok(())
 }

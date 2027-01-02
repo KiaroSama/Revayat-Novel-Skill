@@ -695,7 +695,9 @@ fn a_running_head_has_one_translation_owner_across_shards() -> TestResult {
         let dir = work.join(shard.work_dir);
         let snapshot = load_book(dir.join("book.json"))?;
         assert_eq!(snapshot.sections[0].end, 1);
-        let numbering = snapshot.sections[0].page_numbering.unwrap();
+        let Some(numbering) = snapshot.sections[0].page_numbering else {
+            return Err("expected section page_numbering".into());
+        };
         match snapshot.chapters[0].id.as_str() {
             "ch1" => assert_eq!(numbering.start, Some(5)),
             "ch2" => {
@@ -732,7 +734,13 @@ fn a_running_head_has_one_translation_owner_across_shards() -> TestResult {
         Some("تصویر کتاب و نامه")
     );
     assert!(merged.sections[1].furniture.footer_page);
-    assert_eq!(merged.sections[0].page_numbering, source.sections[0].page_numbering);
-    assert_eq!(merged.sections[1].page_numbering, source.sections[1].page_numbering);
+    assert_eq!(
+        merged.sections[0].page_numbering,
+        source.sections[0].page_numbering
+    );
+    assert_eq!(
+        merged.sections[1].page_numbering,
+        source.sections[1].page_numbering
+    );
     Ok(())
 }

@@ -104,11 +104,9 @@ pub(super) fn check() -> Result<(), Box<dyn std::error::Error>> {
     rewrite_part(&good, &soft, "word/document.xml", |xml| {
         xml.replacen("FIRST</w:t>", r#"FIRST</w:t><w:br w:type="page"/>"#, 1)
     })?;
-    assert!(
-        read_docx(&soft, &temp.path().join("split"))
-            .unwrap_err()
-            .to_string()
-            .contains("pageBreakBefore")
-    );
+    let Err(error) = read_docx(&soft, &temp.path().join("split")) else {
+        return Err("expected pageBreakBefore split rejection".into());
+    };
+    assert!(error.to_string().contains("pageBreakBefore"));
     Ok(())
 }

@@ -203,6 +203,7 @@ mod tests {
                     }],
                     style: None,
                     align: None,
+                    page_break_before: None,
                     rtl: true,
                 }],
                 ..Default::default()

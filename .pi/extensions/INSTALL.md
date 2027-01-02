@@ -1,4 +1,4 @@
-# Revayat Novel 3.7.0 for Pi
+# Revayat Novel 3.8.0 for Pi
 
 Use the standalone Agent Skills loader in Pi. Add the seven folders under
 `skills/` to the skill search path, retaining their names and relative assets.

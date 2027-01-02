@@ -7,7 +7,7 @@ Read [AGENTS.md](AGENTS.md) for repository rules. Read
   six-stage workflow. Read all four required writing guides (`persian`,
   `persian-writing`, `avoid-ai-writing`, `ux-writing`) before drafting or review. Activate by `name: revayat-novel`. In Claude Code,
   `{SKILL_DIR}` resolves to `${CLAUDE_PLUGIN_ROOT}/skills/revayat-novel`.
-- Run the Rust `1.100.1` workspace in `crates/` through the staged
+- Run the Rust `1.101.0` workspace in `crates/` through the staged
   `bin/revayat-novel.exe` on Windows or `bin/revayat-novel` on Linux.
   `revayat-novel doctor --json` reports package and optional tool availability.
 - Change plugin metadata or skills: maintain all plugin formats and one

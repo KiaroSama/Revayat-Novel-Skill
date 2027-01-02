@@ -533,8 +533,7 @@ mod tests {
         let work = tmp.path();
         let (book, profile) = write_approved_fixture(work)?;
         let approved = work.join("approved.docx");
-        let valid =
-            crate::check_docx_with_profiles(&approved, Some(&book), None, Some(&profile))?;
+        let valid = crate::check_docx_with_profiles(&approved, Some(&book), None, Some(&profile))?;
         assert!(valid.summary(None).ok);
         for (file, before, after, accepted) in [
             (
