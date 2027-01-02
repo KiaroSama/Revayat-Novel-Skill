@@ -21,6 +21,15 @@ pub enum SectionKind {
     NextColumn,
 }
 
+/// Explicit equal-width columns in a Word section.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SectionColumns {
+    pub count: u32,
+    pub spacing_twips: u32,
+    pub separator: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DocumentSection {
@@ -37,6 +46,9 @@ pub struct DocumentSection {
     pub footer_distance: u32,
     pub gutter: u32,
     pub furniture: Furniture,
+    /// Absent for older books and sections without explicit column properties.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub columns: Option<SectionColumns>,
 }
 
 impl Default for DocumentSection {
@@ -51,6 +63,7 @@ impl Default for DocumentSection {
             footer_distance: 720,
             gutter: 0,
             furniture: Furniture::default(),
+            columns: None,
         }
     }
 }
@@ -113,6 +126,22 @@ impl BookDocument {
                 || section.footer_distance > geometry.height_twips
             {
                 return Err(CoreError::InvalidBook("invalid section spacing".into()));
+            }
+            if let Some(columns) = section.columns {
+                let available = u64::from(geometry.width_twips)
+                    - u64::from(geometry.margin_inner_twips)
+                    - u64::from(geometry.margin_outer_twips)
+                    - u64::from(section.gutter);
+                // Word supports 1–45 columns. Reserve at least one twip for
+                // each text column after subtracting all inter-column gaps.
+                if !(1..=45).contains(&columns.count)
+                    || u64::from(columns.count)
+                        + u64::from(columns.count.saturating_sub(1))
+                            * u64::from(columns.spacing_twips)
+                        > available
+                {
+                    return Err(CoreError::InvalidBook("invalid section columns".into()));
+                }
             }
             previous = Some((section.index, section.end));
         }
@@ -177,5 +206,59 @@ impl BookDocument {
         if let Some(first) = self.sections.first() {
             self.page_geometry = first.geometry;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_section_json_serializes_identically_without_columns() -> Result<(), serde_json::Error> {
+        let old = concat!(
+            "{\"index\":0,\"end\":0,\"geometry\":{",
+            "\"width_twips\":9354,\"height_twips\":13323,",
+            "\"margin_top_twips\":1240,\"margin_bottom_twips\":1240,",
+            "\"margin_inner_twips\":1240,\"margin_outer_twips\":1000,",
+            "\"orientation\":\"portrait\"},\"kind\":\"nextPage\",",
+            "\"header_distance\":720,\"footer_distance\":720,\"gutter\":0,",
+            "\"furniture\":{\"header\":null,\"footer\":null,",
+            "\"header_page\":false,\"footer_page\":false}}"
+        );
+        let section: DocumentSection = serde_json::from_str(old)?;
+        assert_eq!(section, DocumentSection::default());
+        assert_eq!(serde_json::to_string(&section)?, old);
+        Ok(())
+    }
+
+    #[test]
+    fn column_validation_preserves_geometry() -> Result<(), serde_json::Error> {
+        let mut book = BookDocument::new(
+            crate::SourceFormat::Docx,
+            crate::sha256_bytes(b"synthetic columns"),
+            "",
+            "fa",
+        );
+        book.sections.push(DocumentSection {
+            columns: Some(SectionColumns {
+                count: 2,
+                spacing_twips: 360,
+                separator: true,
+            }),
+            ..Default::default()
+        });
+        assert!(book.validate_sections().is_ok());
+        let encoded = serde_json::to_string(&book.sections[0])?;
+        let decoded: DocumentSection = serde_json::from_str(&encoded)?;
+        assert_eq!(decoded, book.sections[0]);
+        for (count, spacing) in [(0, 0), (46, 0), (2, u32::MAX), (45, 1000)] {
+            book.sections[0].columns = Some(SectionColumns {
+                count,
+                spacing_twips: spacing,
+                separator: false,
+            });
+            assert!(book.validate_sections().is_err());
+        }
+        Ok(())
     }
 }

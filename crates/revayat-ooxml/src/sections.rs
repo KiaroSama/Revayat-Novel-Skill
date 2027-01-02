@@ -4,8 +4,8 @@ use crate::{
     reader::{measure, on},
 };
 use revayat_core::{
-    Block, BookDocument, DocumentSection, Orientation, PageNumberFormat, PageNumbering, SectionKind,
-    SourceFormat,
+    Block, BookDocument, DocumentSection, Orientation, PageNumberFormat, PageNumbering,
+    SectionColumns, SectionKind, SourceFormat,
 };
 use roxmltree::Node;
 use std::collections::BTreeMap;
@@ -142,9 +142,42 @@ pub(crate) fn read(
             _ => return Err(OoxmlError::Unsupported("invalid section type".into())),
         };
     }
+    if let Some(cols) = child(n, W, "cols") {
+        result.columns = Some(read_columns(cols)?);
+    }
     result.furniture = furniture::read(package, rels, n)?;
     page.validate()?;
     Ok(result)
+}
+
+fn read_columns(cols: Node<'_, '_>) -> Result<SectionColumns, OoxmlError> {
+    let parse_flag = |name: &str, default: bool| match cols.attribute((W, name)) {
+        None => Ok(default),
+        Some("true" | "on" | "1") => Ok(true),
+        Some("false" | "off" | "0") => Ok(false),
+        _ => Err(OoxmlError::Unsupported(format!(
+            "invalid column attribute {name}"
+        ))),
+    };
+    if !parse_flag("equalWidth", true)? {
+        return Err(OoxmlError::Unsupported("unequal section columns".into()));
+    }
+    let count = if cols.attribute((W, "num")).is_some() {
+        measure(cols, "num")?
+    } else {
+        1
+    };
+    let spacing_twips = if cols.attribute((W, "space")).is_some() {
+        measure(cols, "space")?
+    } else {
+        720
+    };
+    let separator = parse_flag("sep", false)?;
+    Ok(SectionColumns {
+        count,
+        spacing_twips,
+        separator,
+    })
 }
 
 pub(crate) fn xml(section: &DocumentSection, references: &str) -> String {
@@ -162,8 +195,16 @@ pub(crate) fn xml(section: &DocumentSection, references: &str) -> String {
         SectionKind::EvenPage => "evenPage",
         SectionKind::NextColumn => "nextColumn",
     };
+    let columns = section.columns.map_or_else(String::new, |cols| {
+        format!(
+            r#"<w:cols w:num="{}" w:space="{}" w:sep="{}" w:equalWidth="1"/>"#,
+            cols.count,
+            cols.spacing_twips,
+            u8::from(cols.separator)
+        )
+    });
     format!(
-        r#"<w:sectPr>{references}<w:type w:val="{kind}"/><w:pgSz w:w="{}" w:h="{}" w:orient="{orientation}"/><w:pgMar w:top="{}" w:right="{}" w:bottom="{}" w:left="{}" w:header="{}" w:footer="{}" w:gutter="{}"/>{page_numbering}<w:bidi/></w:sectPr>"#,
+        r#"<w:sectPr>{references}<w:type w:val="{kind}"/><w:pgSz w:w="{}" w:h="{}" w:orient="{orientation}"/><w:pgMar w:top="{}" w:right="{}" w:bottom="{}" w:left="{}" w:header="{}" w:footer="{}" w:gutter="{}"/>{page_numbering}{columns}<w:bidi/></w:sectPr>"#,
         g.width_twips,
         g.height_twips,
         g.margin_top_twips,

@@ -184,6 +184,132 @@ fn sections_keep_boundaries_after_paragraphs_and_tables() -> Result<(), Box<dyn 
 }
 
 #[test]
+fn equal_width_section_columns_are_preserved_and_checked()
+-> Result<(), Box<dyn std::error::Error>> {
+    use revayat_core::SectionColumns;
+
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("source.docx");
+    let authored = dir.path().join("authored.docx");
+    let rebuilt = dir.path().join("rebuilt.docx");
+    let changed = dir.path().join("changed.docx");
+    let mut book = BookDocument::new(SourceFormat::Docx, sha256_bytes(b"columns"), "", "fa");
+    book.chapters.push(Chapter {
+        id: "columns".into(),
+        index: 1,
+        blocks: (1..=50)
+            .map(|i| paragraph(&format!("p{i}"), vec![run(&format!("سطر {i}"))]))
+            .collect(),
+        ..Default::default()
+    });
+    book.sections.push(DocumentSection {
+        end: 50,
+        ..Default::default()
+    });
+    let options = BuildOptions {
+        toc: false,
+        ..Default::default()
+    };
+    build_docx(&book, &source, &options)?;
+    let plain = read_docx(&source, &dir.path().join("plain"))?;
+    assert!(plain.sections[0].columns.is_none());
+    let insert = |xml: String, cols: &str| {
+        xml.replace(
+            "<w:bidi/></w:sectPr>",
+            &format!("{cols}<w:bidi/></w:sectPr>"),
+        )
+    };
+    let explicit = r#"<w:cols w:num="2" w:space="360" w:sep="on"/>"#;
+    rewrite_part(&source, &authored, "word/document.xml", |xml| {
+        insert(xml, explicit)
+    })?;
+    let imported = read_docx(&authored, &dir.path().join("imported"))?;
+    assert_eq!(
+        imported.sections[0].columns,
+        Some(SectionColumns {
+            count: 2,
+            spacing_twips: 360,
+            separator: true
+        })
+    );
+    build_docx(&imported, &rebuilt, &options)?;
+    let expected = r#"<w:cols w:num="2" w:space="360" w:sep="1" w:equalWidth="1"/>"#;
+    assert!(
+        Package::open(&rebuilt)?
+            .xml("word/document.xml")?
+            .contains(expected)
+    );
+    assert!(check_docx(&rebuilt, Some(&imported))?.summary(None).ok);
+    let roundtrip = read_docx(&rebuilt, &dir.path().join("roundtrip"))?;
+    assert_eq!(roundtrip.sections, imported.sections);
+
+    for replacement in [
+        "",
+        r#"<w:cols w:num="3" w:space="360" w:sep="1"/>"#,
+        r#"<w:cols w:num="2" w:space="720" w:sep="1"/>"#,
+        r#"<w:cols w:num="2" w:space="360" w:sep="0"/>"#,
+    ] {
+        rewrite_part(&rebuilt, &changed, "word/document.xml", |xml| {
+            xml.replace(expected, replacement)
+        })?;
+        assert!(!check_docx(&changed, Some(&imported))?.summary(None).ok);
+    }
+
+    rewrite_part(&source, &changed, "word/document.xml", |xml| {
+        insert(xml, r#"<w:cols w:num="2"/>"#)
+    })?;
+    let defaults = read_docx(&changed, &dir.path().join("defaults"))?;
+    assert_eq!(
+        defaults.sections[0].columns,
+        Some(SectionColumns {
+            count: 2,
+            spacing_twips: 720,
+            separator: false
+        })
+    );
+
+    rewrite_part(&source, &changed, "word/document.xml", |xml| {
+        insert(xml, r#"<w:cols w:space="360"/>"#)
+    })?;
+    let single = read_docx(&changed, &dir.path().join("single"))?;
+    assert_eq!(
+        single.sections[0].columns,
+        Some(SectionColumns {
+            count: 1,
+            spacing_twips: 360,
+            separator: false
+        })
+    );
+
+    // The standard says child column definitions are ignored in equal-width mode.
+    rewrite_part(&source, &changed, "word/document.xml", |xml| {
+        insert(
+            xml,
+            r#"<w:cols w:num="2" w:space="360" w:sep="1" w:equalWidth="1"><w:col w:w="1234"/><w:col w:w="5678"/></w:cols>"#,
+        )
+    })?;
+    let equal = read_docx(&changed, &dir.path().join("equal"))?;
+    assert_eq!(equal.sections, imported.sections);
+
+    for invalid in [
+        r#"<w:cols w:equalWidth="0"><w:col w:w="2000" w:space="360"/><w:col w:w="3000"/></w:cols>"#,
+        r#"<w:cols w:num="0"/>"#,
+        r#"<w:cols w:num="46"/>"#,
+        r#"<w:cols w:num="2" w:space="4294967295"/>"#,
+        r#"<w:cols w:num="2" w:equalWidth="maybe"/>"#,
+    ] {
+        rewrite_part(&source, &changed, "word/document.xml", |xml| {
+            insert(xml, invalid)
+        })?;
+        assert!(
+            read_docx(&changed, &dir.path().join("invalid")).is_err(),
+            "{invalid}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn mixed_size_pdf_emits_one_break_per_page_and_round_trips()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
