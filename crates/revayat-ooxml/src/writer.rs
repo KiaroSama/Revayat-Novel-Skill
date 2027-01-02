@@ -268,9 +268,17 @@ fn build_docx_checked(
         let mut last_start = body.len();
         for (number, block) in blocks.by_ref().take(section.end - from) {
             last_start = body.len();
+            // Only a page-starting section can replace an explicit page break.
+            // The section kind belongs to the following section, not this one.
             if index + 1 < section_count
                 && number + 1 == section.end
                 && matches!(block, Block::PageBreak { .. })
+                && matches!(
+                    sections[index + 1].kind,
+                    revayat_core::SectionKind::NextPage
+                        | revayat_core::SectionKind::EvenPage
+                        | revayat_core::SectionKind::OddPage
+                )
             {
                 body.push_str(&paragraph(
                     &writer.bookmarked(block.id(), ""),

@@ -145,3 +145,56 @@ fn mixed_size_pdf_emits_one_break_per_page_and_round_trips()
     assert_eq!(copy.sections[1].end, 5);
     Ok(())
 }
+
+#[test]
+fn explicit_page_break_survives_non_page_section_transitions()
+-> Result<(), Box<dyn std::error::Error>> {
+    for kind in [SectionKind::Continuous, SectionKind::NextColumn] {
+        let dir = tempfile::tempdir()?;
+        let output = dir.path().join("sections.docx");
+        let mut book = BookDocument::new(SourceFormat::Docx, sha256_bytes(b"docx"), "", "fa");
+        book.chapters.push(Chapter {
+            id: "chapter".into(),
+            index: 1,
+            blocks: vec![
+                paragraph("before", vec![run("صفحه اول")]),
+                Block::PageBreak { id: "break".into() },
+                paragraph("after", vec![run("صفحه دوم")]),
+            ],
+            ..Default::default()
+        });
+        book.sections = vec![
+            DocumentSection {
+                end: 2,
+                ..Default::default()
+            },
+            DocumentSection {
+                index: 1,
+                end: 3,
+                kind,
+                ..Default::default()
+            },
+        ];
+        build_docx(
+            &book,
+            &output,
+            &BuildOptions {
+                toc: false,
+                ..Default::default()
+            },
+        )?;
+        let xml = Package::open(&output)?.xml("word/document.xml")?;
+        assert_eq!(xml.matches(r#"<w:br w:type="page"/>"#).count(), 1, "{kind:?}");
+        assert!(!xml.contains("RevayatSectionPage"), "{kind:?}");
+        assert_eq!(xml.matches("<w:sectPr>").count(), 2, "{kind:?}");
+        let report = check_docx(&output, Some(&book))?;
+        assert!(report.summary(None).ok, "{report:?}");
+        let copy = read_docx(&output, &dir.path().join("extracted"))?;
+        assert_eq!(copy.sections, book.sections);
+        assert!(matches!(
+            copy.chapters[0].blocks[1],
+            Block::PageBreak { .. }
+        ));
+    }
+    Ok(())
+}
