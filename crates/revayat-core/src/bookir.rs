@@ -206,6 +206,8 @@ pub struct BookDocument {
     pub title: String,
     pub language: String,
     pub page_geometry: PageGeometry,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mirror_margins: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sections: Vec<crate::DocumentSection>,
     pub chapters: Vec<Chapter>,
@@ -293,6 +295,7 @@ impl BookDocument {
             title: title.into(),
             language: language.into(),
             page_geometry: PageGeometry::default(),
+            mirror_margins: false,
             sections: Vec::new(),
             chapters: Vec::new(),
             footnotes: Vec::new(),

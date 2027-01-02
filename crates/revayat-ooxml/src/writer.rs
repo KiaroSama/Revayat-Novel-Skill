@@ -194,13 +194,15 @@ fn build_docx_checked(
         main.add("customXml", "../customXml/revayat-font-profile.xml", false);
         opc::write_part(&mut zip, FONT_PROFILE_PART, profile.stamp())?;
         types.insert(FONT_PROFILE_PART.into(), "application/xml".into());
+    }
+    if let Some(settings) = crate::settings::xml(book.mirror_margins, profile.is_some()) {
         main.add("settings", "settings.xml", false);
         xml_part(
             &mut zip,
             &mut types,
             "word/settings.xml",
             "settings",
-            format!(r#"<w:settings xmlns:w="{W}"><w:embedTrueTypeFonts/></w:settings>"#),
+            settings,
         )?;
     }
     if let Some(illustrations) = illustrations {

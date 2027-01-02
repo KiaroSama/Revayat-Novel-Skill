@@ -12,6 +12,8 @@ use zip::{ZipWriter, write::SimpleFileOptions};
 mod chapter_titles;
 #[path = "roundtrip/image_reuse.rs"]
 mod image_reuse;
+#[path = "roundtrip/settings.rs"]
+mod settings;
 
 fn run(text: &str) -> TextRun {
     TextRun {

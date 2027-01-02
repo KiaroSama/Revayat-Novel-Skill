@@ -352,7 +352,9 @@ pub fn check_docx_with_profiles(
                 "published title differs from Book IR",
             );
         }
-        if !crate::sections::verify(&mut package, &rels, body, book)? {
+        if crate::settings::read_mirror_margins(&mut package, &rels)? != book.mirror_margins
+            || !crate::sections::verify(&mut package, &rels, body, book)?
+        {
             problem(
                 &mut report,
                 "page-geometry",

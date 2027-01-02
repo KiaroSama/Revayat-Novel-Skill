@@ -34,6 +34,7 @@ pub fn read_docx(path: &Path, assets_dir: &Path) -> Result<BookDocument, OoxmlEr
         .map(|xml| opc::parse(xml, "styles part"))
         .transpose()?;
     let mut book = BookDocument::new(SourceFormat::Docx, sha256_file(path)?, title, lang);
+    book.mirror_margins = crate::settings::read_mirror_margins(&mut package, &rels)?;
     let mut anchors = BTreeMap::new();
     for n in body
         .descendants()

@@ -108,6 +108,7 @@ fn materialize_page(
         },
         language: book.language.clone(),
         page_geometry: book.page_geometry,
+        mirror_margins: book.mirror_margins,
         sections: Vec::new(),
         chapters,
         footnotes: Vec::new(),
@@ -175,4 +176,44 @@ pub(super) fn page_subset(book: &BookDocument, page: u32) -> Result<BookDocument
         .remove(&page)
         .ok_or_else(|| PipelineError::Workflow(format!("unknown page {page}")))?;
     Ok(materialize_page(book, page, first, owned))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selected_pages_keep_the_document_mirror_margins_setting()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut book = BookDocument::new(
+            SourceFormat::Docx,
+            revayat_core::sha256_bytes(b"synthetic facing pages"),
+            "Book",
+            "fa",
+        );
+        for index in [1, 2] {
+            book.chapters.push(Chapter {
+                id: format!("chapter{index}"),
+                index,
+                blocks: vec![Block::Paragraph {
+                    id: format!("marker{index}"),
+                    runs: vec![revayat_core::TextRun {
+                        text: "Marker".into(),
+                        ..Default::default()
+                    }],
+                    style: None,
+                    align: None,
+                    rtl: true,
+                }],
+                ..Default::default()
+            });
+        }
+        assert!(!page_subset(&book, 2)?.mirror_margins);
+        book.mirror_margins = true;
+        let pages = page_books(&book)?;
+        assert_eq!(pages.len(), 2);
+        assert!(pages.values().all(|page| page.mirror_margins));
+        assert!(page_subset(&book, 2)?.mirror_margins);
+        Ok(())
+    }
 }
