@@ -174,6 +174,48 @@ fn scan_guide_case() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
+fn scan_guide_ignores_transparent_padding() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    for (name, visible, fraction, auto_cleaned) in [
+        ("padded", 5, 1.0, false),
+        ("partial-alpha", 5, 1.0, false),
+        ("opaque", 100, 0.05, true),
+        ("transparent", 0, 0.0, false),
+    ] {
+        let original = RgbaImage::from_fn(100, 1, |x, _| {
+            image::Rgba(if x >= visible {
+                [99, 40, 80, 0]
+            } else if x < 5 {
+                [200, 40, 100, if name == "partial-alpha" { 96 } else { 255 }]
+            } else {
+                [255; 4]
+            })
+        });
+        let input = temp.path().join(format!("{name}.png"));
+        original.save(&input)?;
+        assert_eq!(survey(&input)?.colored_fraction, fraction);
+        for force in [false, true] {
+            let output = temp.path().join(format!("{name}-{force}.png"));
+            let report = clean(&input, &output, force, None)?;
+            let expected_cleaned = auto_cleaned || (force && visible > 0);
+            assert_eq!(report.colored_fraction, fraction);
+            assert_eq!(report.cleaned, expected_cleaned);
+            let rendered = image::open(output)?.to_rgba8();
+            for (x, (source, actual)) in original.pixels().zip(rendered.pixels()).enumerate() {
+                let expected = if expected_cleaned && x < 5 {
+                    image::Rgba([255, 255, 255, source.0[3]])
+                } else {
+                    *source
+                };
+                assert_eq!(*actual, expected);
+            }
+        }
+        assert_eq!(image::open(input)?.to_rgba8(), original);
+    }
+    Ok(())
+}
+
+#[test]
 fn scan_guide_control() {
     for (fraction, threshold) in [(0.0, None), (0.20, Some(240))] {
         let mut info = ScanSurvey {
